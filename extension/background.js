@@ -4843,6 +4843,23 @@ const HANDLERS = {
    * How far a redeemed command's page got: a step name only, never its text. The app keeps the
    * last one so a command that runs out of time can say where it stopped. Best effort.
    */
+  /** A ChatGPT announcement the page closed (CLF_DOM.dismissAnnouncements), for one app log line. */
+  async page_note(message) {
+    const conversationId = cleanConversationId(message?.conversationId);
+    let body = null;
+    if (message?.note === 'announcement-closed') {
+      const heading = typeof message.heading === 'string' ? message.heading.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      body = { note: 'announcement-closed', heading, conversationId };
+    } else if (message?.note === 'input-held' && ['page-moved', 'chat-moved-on', 'question-gone', 'still-answering', 'turn-held', 'tool-running', 'no-composer', 'composer-hidden', 'recovery-question-changed',
+        'recovery-question-unreadable', 'recovery-not-ready'].includes(message.reason) &&
+        typeof message.inputId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(message.inputId)) {
+      body = { note: 'input-held', reason: message.reason, inputId: message.inputId, conversationId };
+    }
+    if (!body) return { ok: false };
+    // Best effort, and never in the tab's queue: a claim or receipt behind it must not wait on a log line.
+    void call('/page-note', { method: 'POST', body: JSON.stringify(body) }).catch(() => undefined);
+    return { ok: true };
+  },
   async command_step(message) {
     const id = typeof message.id === 'string' ? message.id.slice(0, 128) : '';
     const step = typeof message.step === 'string' ? message.step.slice(0, 32) : '';
@@ -5040,6 +5057,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     'stop_redeem',
     'stop_ack',
     'desktop_input',
+    'page_note',
     'model_catalog',
     'project_catalog',
     'plugin_refresh',

@@ -4,7 +4,9 @@ import { hasProviderDirective, resolvedCapture, withoutProviderDirectives } from
 import { completedDilText } from '../shared/dil-tables.js';
 import { markdownVisibleText } from '../shared/markdown-text.js';
 import { providerEntitiesAsMarkdown } from '../shared/content-reference.js';
-import { initChatSearch, type ChatSearch } from './chat-search.js';
+import { initChatSearch, type PaletteSetting, type ChatSearch } from './chat-search.js';
+import { type PaletteAction } from './palette.js';
+import { shortcutGroups } from './shortcuts-dialog.js';
 import { initChatFind } from './chat-find.js';
 import { initQuoteSelection, type QuoteSelection } from './quote-selection.js';
 import { initChatCycle } from './chat-cycle.js';
@@ -96,7 +98,7 @@ import {
   foldProgress,
   toolCallSummary
 } from '../shared/session.js';
-import { chronological, positionOf, residenceOf } from '../shared/chronology.js';
+import { authoredTimeOf, chronological, positionOf, residenceOf } from '../shared/chronology.js';
 import { recentChatActivity, sessionWorkingAt, workerReportedFinish } from '../shared/session-activity.js';
 import {
   DEFAULT_GOAL_MODEL,
@@ -107,19 +109,21 @@ import {
 } from '../shared/goal.js';
 import { DEFAULT_HANDOFF_LENGTH, DEFAULT_HANDOFF_PROMPT, HANDOFF_LENGTHS, MAX_HANDOFF_PROMPT_CHARS, type HandoffLength } from '../shared/handoff.js';
 import { browserExtensionRequired, type AppState, type Config } from '../shared/types.js';
-import { $, ago, clockTime, compactAgeText, compactNumber, disclosureChevron, el, elapsedDurationText, icon, run, setIcon, toast } from './dom.js';
+import { $, ago, clockTime, compactAgeText, compactNumber, disclosureChevron, el, elapsedDurationText, icon, rowTime, run, setIcon, toast } from './dom.js';
 import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_REPAIR_DEFERRED_TEXT, APPROVAL_WAITING_TEXT, type ApprovalCardView } from '../shared/approval-wait.js';
 import { STRICT_REFUSAL_PROGRESS_PREFIX, UNPROVEN_WORKER_NOTICE, UNTRUSTED_NOTICE, UNTRUSTED_WORKER_NOTICE } from '../shared/trust-notices.js';
 import { closeRowMenu, onRowMenuChange, openRowMenu, rowMenuOpenFor, toggleRowMenu, type RowMenuItem, type RowMenuOptions } from './row-menu.js';
 import { createSearchPopup } from './search-popup.js';
 import { holdToTalkShortcut, holdToTalkSupported, primaryShortcut } from './shortcuts.js';
 import { initSshProjectDialog } from './ssh-project-dialog.js';
+import { keyBelongsElsewhere, nextOwnMessage } from './message-jumps.js';
 import { firstTurnStart, renderTurnChanges, turnEditCount, turnFinished, turnFrom } from './turn-changes.js';
 import { initSharePage } from './share-page.js';
 import { initFeedbackDialog } from './feedback-dialog.js';
 import { createChatgptProjectPicker } from './chatgpt-project-picker.js';
 import { initScheduleDialog } from './schedule-dialog.js';
 import { nextRunAfter, sameLocalDay, type ScheduleRepeat } from '../shared/schedule.js';
+import { localToolDetail, localToolMetric, localToolTitle } from './tool-titles.js';
 
 const api = window.api;
 let chatSearch: ChatSearch | null = null;
@@ -157,6 +161,8 @@ interface Deps {
   /** The renderer's single save path — reads every control, including ours. */
   save: () => Promise<boolean>;
   state: () => AppState | null;
+  /** #1884: what ⌘K offers besides chats that main.ts owns (Settings, Keyboard shortcuts, settings search). */
+  palette?: { actions(): PaletteAction[]; settings(query: string): PaletteSetting[]; showChat?(): void };
 }
 
 let deps: Deps;
@@ -453,7 +459,7 @@ async function removeProjectFromSidebar(id: string): Promise<void> {
         if (images) imageDrafts.set(draftKey(), images);
         else imageDrafts.delete(draftKey());
         imageDrafts.delete(oldKey);
-        ui($<HTMLTextAreaElement>('chatInput'), 'placeholder', () => t('Ask anything…'));
+        setComposerPlaceholder(() => t('Ask anything…'));
       } else selectedProjectId = null;
     }
     paintSessions(); void refreshInputQueue();
@@ -489,6 +495,17 @@ const pinnable = (entry: SessionSummary): boolean => !!entry.conversationId && e
 const pinnedChat = (entry: SessionSummary): boolean => pinnable(entry) && sidebarPins?.has(entry.id) === true;
 let sidebarCompletion: ReturnType<typeof createSidebarCompletionState> | undefined;
 function draftKey(): string { return selectedId ?? (selectedProjectId ? `project:${selectedProjectId}` : 'new'); }
+/**
+ * The composer's placeholder has several owners (a project's new chat, Plan mode, a chat). Each sets
+ * it here; while files are dragged over the window the drop hint stands in for it, and the drag's
+ * end shows the current owner's text again, never one saved before the drag (#1884, CodeRabbit).
+ */
+let fileDragOver = false;
+let composerPlaceholder: () => string = () => t('Ask anything…');
+function setComposerPlaceholder(read: () => string): void {
+  composerPlaceholder = read;
+  ui($<HTMLTextAreaElement>('chatInput'), 'placeholder', () => fileDragOver ? t('Drop to attach, up to 20 files') : read());
+}
 let selectionGeneration = 0;
 // Async file import belongs to one visible composer draft, not just to a session key.
 // Replacing that draft retires in-flight imports even when navigation returns to the
@@ -3224,7 +3241,7 @@ function paintTaskPlan(): void {
   const plan = taskPlans.get(draftKey());
   const preview = $('taskPlanPreview'); preview.replaceChildren();
   preview.hidden = !plan || (!plan.requestId && !plan.stages && !plan.error);
-  ui($<HTMLTextAreaElement>('chatInput'), 'placeholder', () => plan && !plan.text ? t("Describe the task to turn into a plan…") : t("Ask anything…"));
+  setComposerPlaceholder(() => plan && !plan.text ? t("Describe the task to turn into a plan…") : t("Ask anything…"));
   if (plan?.stages) paintPreparedPlan();
   else if (plan?.error) {
     const failure = plan.error;
@@ -5085,6 +5102,40 @@ function readTimeline(): void {
   readerAtEnd = false; sendAnchor = null; readingAfterSend = true;
 }
 
+/** The message the last Alt+↑/↓ went to, in the chat it was in; the next jump goes on from it while it is in view. */
+let lastOwnJump: { key: string; selection: number } | null = null;
+
+/** #1884: Alt+↑ / Alt+↓ goes to your previous / next message, marked as a search result is (message-jumps.ts). */
+function jumpOwnMessage(direction: -1 | 1): void {
+  const rows = [...$('timeline').querySelectorAll<HTMLElement>('[data-timeline-key]')].filter(row => row.querySelector('.said.is-user'));
+  const pane = $('chatBody');
+  const view = pane.getBoundingClientRect();
+  const last = lastOwnJump?.selection === selectionGeneration ? rows.findIndex(row => row.dataset.timelineKey === lastOwnJump!.key) : -1;
+  const at = nextOwnMessage(rows.map(row => row.getBoundingClientRect().top), view.top, view.bottom, direction, last);
+  if (at < 0) {
+    // None earlier on the loaded page: its top, and the page before it, as reading up loads it. A pane
+    // already at its top fires no scroll event, so the older page is asked for here.
+    if (direction < 0) { readTimeline(); pane.scrollTop = 0; requestHistory(-1); }
+    // None later on a page of history: its end, and the page after it, as reading down loads it.
+    else if (historyBefore !== null) { readTimeline(); pane.scrollTop = pane.scrollHeight; requestHistory(1); }
+    return;
+  }
+  readTimeline();
+  const row = rows[at]!;
+  lastOwnJump = { key: row.dataset.timelineKey ?? '', selection: selectionGeneration };
+  // A screen reader hears the message gone to; the focus stays where it is (CodeRabbit on #1889).
+  const announce = $('recallAnnounce');
+  announce.textContent = '';
+  // The message's own text, without its label or attachment names; a message of attachments only says so.
+  const said = (row.querySelector('.said.is-user .user-message-text')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  announce.textContent = said ? said.slice(0, 300) : t('User attachment');
+  row.scrollIntoView({ block: 'start' });
+  row.classList.remove('is-search-hit');
+  void row.offsetWidth;
+  row.classList.add('is-search-hit');
+  window.setTimeout(() => row.classList.remove('is-search-hit'), 2600);
+}
+
 function roundWorkers(ids: string[], button = el('button', 'activity-workers') as HTMLButtonElement): HTMLButtonElement {
   button.type = 'button';
   button.hidden = ids.length === 0;
@@ -5120,7 +5171,8 @@ function toolMetric(value: string, className = 'metric'): HTMLElement {
   const metric = el('span', className);
   const delta = /^(~?)(\+\d+)?(?:\s+)?([−-]\d+)?$/.exec(value);
   if (!delta || (!delta[2] && !delta[3])) {
-    metric.textContent = value;
+    // Recorded in English ("✓ 2.1s", "✕ exit 1"); shown in the person's language (tool-titles.ts).
+    ui(metric, 'textContent', () => localToolMetric(value));
     return metric;
   }
   if (delta[1]) metric.append(delta[1]);
@@ -5149,8 +5201,11 @@ function toolBody(event: Extract<SessionEvent, { kind: 'tool_call' }>, context?:
   head.append(icon(KIND_ICON[call.summary.kind] ?? 'i-bolt', 'ico tool-ico'));
   if (call.tool === 'exec_command' || call.tool === 'write_stdin') head.append(el('span', 'tool-tag is-shell', 'shell'));
   else if (call.changes?.length || call.tool === 'apply_patch') head.append(el('span', 'tool-tag is-diff', 'diff'));
-  head.append(el('b', '', call.summary.title));
-  if (call.summary.detail) head.append(el('em', '', call.summary.detail));
+  head.append(el('b', '', () => localToolTitle(call.summary.title)));
+  // The recorded title, for logic that compares it (routine folding); the shown one is translated.
+  head.dataset.recordedTitle = call.summary.title;
+  const detail = call.summary.detail;
+  if (detail) head.append(el('em', '', () => localToolDetail(detail)));
   if (call.changes?.length) {
     const added = call.changes.reduce((total, change) => total + change.added, 0);
     const removed = call.changes.reduce((total, change) => total + change.removed, 0);
@@ -5741,9 +5796,8 @@ function eventRow(event: SessionEvent): HTMLElement {
   if (event.kind === 'progress' && event.source === 'app') row.dataset.appNote = '';
   if (event.kind === 'assistant_message' && !withoutMessageReaction(event.message.text).trim()) row.hidden = true;
   tagImageRow(row, event);
-  const time = document.createElement('time');
-  time.textContent = clockTime(event.time);
-  time.title = new Date(event.time).toLocaleString(currentLanguage());
+  // When the message was written (the page's own time) over when the app saw it (CodeRabbit on #1948).
+  const time = rowTime(authoredTimeOf(event) ?? event.time);
   const body = el('div', 'ev-body');
   const currentWorker = sessions.find(session => session.id === selectedId)?.origin;
   if (event.agent && event.agent !== 'prime' && !(currentWorker?.kind === 'worker' && currentWorker.agentId === event.agent)) {
@@ -6164,9 +6218,7 @@ function compactionRow(block: CompactionBlock, previous?: HTMLElement, latest = 
   } else box.append(raw);
 
   if (previous) return row;
-  const time = document.createElement('time');
-  time.textContent = clockTime(block.time);
-  time.title = new Date(block.time).toLocaleString(currentLanguage());
+  const time = rowTime(block.time);
   const body = el('div', 'ev-body');
   body.append(box);
   row.append(time, body);
@@ -6300,7 +6352,7 @@ function reconcileChildren(parent: Element, children: HTMLElement[]): void {
 function foldRoutineActivity(rows: HTMLElement[]): HTMLElement[] {
   const result: HTMLElement[] = [];
   const retained = new Set<HTMLDetailsElement>();
-  const routineTitle = (row: HTMLElement) => row.querySelector('.tool[data-outcome="ok"] > summary b')?.textContent ?? '';
+  const routineTitle = (row: HTMLElement) => row.querySelector<HTMLElement>('.tool[data-outcome="ok"] > summary')?.dataset.recordedTitle ?? '';
   for (let i = 0; i < rows.length;) {
     const title = routineTitle(rows[i]!);
     if (title !== 'Checked agent status' && !title.startsWith('Waited on session ')) {
@@ -6326,7 +6378,7 @@ function foldRoutineActivity(rows: HTMLElement[]): HTMLElement[] {
     fold.dataset.firstKey = members[0]!.dataset.timelineKey;
     fold.querySelector('summary')!.replaceChildren(
       el('span', 'routine-symbol', '↺'),
-      el('span', 'activity-title', title),
+      el('span', 'activity-title', () => localToolTitle(title)),
       el('span', 'routine-count', `×${members.length}`)
     );
     reconcileChildren(fold.lastElementChild!, members);
@@ -7197,7 +7249,7 @@ function liveActivity(): { text: string; icon: string; working: boolean; since?:
     return call ? { text: said.text, icon: KIND_ICON[call.kind] ?? KIND_ICON.other, working: true, since: call.since }
       : { text: said.text, icon: '', working: false };
   }
-  if (call) return { text: call.title, icon: KIND_ICON[call.kind] ?? KIND_ICON.other, working: true, since: call.since };
+  if (call) return { text: localToolTitle(call.title), icon: KIND_ICON[call.kind] ?? KIND_ICON.other, working: true, since: call.since };
   const thinking = { text: t('Thinking'), icon: '', working: false };
   // A message not yet recorded opens a turn that has done nothing visible so far.
   if (messageOnItsWay()) return thinking;
@@ -9152,7 +9204,7 @@ function selectSession(id: string): void {
   if (parent) expandedWorkers.add(parent);
   selectedProjectId = projectGroup(parent ? sessions.find(row => row.id === parent)?.projectId : selected?.projectId);
   if (selectedProjectId) expandedProjects.add(selectedProjectId);
-  ui($<HTMLTextAreaElement>('chatInput'), 'placeholder', () => t("Ask anything…"));
+  setComposerPlaceholder(() => t("Ask anything…"));
   restoreDraft();
   if (ownerChanged) {
     // Retire the prior owner now; retain only its inert painted transcript until the
@@ -9201,7 +9253,7 @@ function selectNewChat(projectId: string | null = null, branch: typeof newChatBr
   if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
     $('composer').animate?.([{ opacity: 0.45 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' });
   }
-  ui($<HTMLTextAreaElement>('chatInput'), 'placeholder', () => projectId ? t("Message in {0}…", [projects.find(project => project.id === projectId)?.name ?? 'project']) : t("Ask anything…"));
+  setComposerPlaceholder(() => projectId ? t("Message in {0}…", [projects.find(project => project.id === projectId)?.name ?? 'project']) : t("Ask anything…"));
   paintBranchNotices();
   $<HTMLTextAreaElement>('chatInput').focus();
 }
@@ -9531,11 +9583,29 @@ export function initChat(next: Deps): void {
     if (files.length + (imageDrafts.get(owner.key)?.length ?? 0) > 20) { toast(t('Attach up to 20 files per message')); return; }
     appendImages(owner, await run(api.dropFiles(files)));
   });
+  // #1884 (Haz): files dragged over the window go to the message being written, so the composer says
+  // so while they are over it: the existing composer outlined, and its own placeholder as the one-line
+  // hint (no overlay, nothing to collide with the Plan row above). The Folders card keeps its own drops.
+  // Leaving the window, dropping and ending the drag end it. dragover repeats about every 350 ms
+  // (±200) while the drag rests, so only a much longer silence ends a drag whose leave was missed.
+  let dropGlow: ReturnType<typeof setTimeout> | undefined;
+  const fileDrop = (on: boolean) => {
+    clearTimeout(dropGlow);
+    if (on) dropGlow = setTimeout(() => fileDrop(false), 1500);
+    $('composer').classList.toggle('is-file-drop', on);
+    if (on === fileDragOver) return;
+    fileDragOver = on;
+    setComposerPlaceholder(composerPlaceholder);
+  };
   window.addEventListener('dragover', event => {
-    if ((event.target as Element | null)?.closest?.('#foldersCard') || !event.dataTransfer?.types?.includes?.('Files')) return;
+    if ((event.target as Element | null)?.closest?.('#foldersCard') || !event.dataTransfer?.types?.includes?.('Files')) { fileDrop(false); return; }
     event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+    fileDrop(true);
   });
+  window.addEventListener('dragleave', event => { if (!event.relatedTarget) fileDrop(false); });
+  window.addEventListener('dragend', () => fileDrop(false));
   window.addEventListener('drop', async event => {
+    fileDrop(false);
     if ((event.target as Element | null)?.closest?.('#foldersCard') || !event.dataTransfer?.types?.includes?.('Files')) return;
     event.preventDefault();
     const files = Array.from(event.dataTransfer.files), owner = composerDraftOwner();
@@ -9596,6 +9666,17 @@ export function initChat(next: Deps): void {
     for (const menu of composerMenus) if (!menu.contains(event.target as Node) || ((event.target as HTMLElement).closest('button') && !(event.target as HTMLElement).closest('[data-keep-menu]'))) menu.open = false;
   });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') for (const menu of composerMenus) menu.open = false; });
+  // After every other handler: a focused queued task moves with the same keys, and text fields keep theirs.
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    if (!visible || document.querySelector<HTMLElement>('.app')?.dataset.screen !== 'chat' || keyBelongsElsewhere(event.target)) return;
+    // Only the selected chat's own loaded timeline: not while the chat's settings or another view of
+    // the pane is shown, nor while a switch still shows the previous chat's rows.
+    if (!selectedId || detailFor !== selectedId || !timelineShown()) return;
+    event.preventDefault();
+    jumpOwnMessage(event.key === 'ArrowUp' ? -1 : 1);
+  });
   $('chatInput').addEventListener('input', () => {
     recall = null;
     // The same message recalled again later must change the live region to be read again.
@@ -9781,7 +9862,27 @@ export function initChat(next: Deps): void {
     recent: () => sessions
       .filter(entry => entry.origin?.kind !== 'worker' && entry.origin?.kind !== 'helper' && !isUnattributedSession(entry))
       .sort((a, b) => b.updatedAt - a.updatedAt)
-      .map(entry => ({ id: entry.id, title: entry.title }))
+      .map(entry => ({ id: entry.id, title: entry.title })),
+    // #1884 (Haz): a curated few, named and keyed as the menus and the shortcuts dialog name them.
+    actions: () => {
+      const rows = shortcutGroups(() => deps.state()?.config.ui.enterSends !== false).flatMap(group => group.rows);
+      const keyed = (label: () => string, run: () => void, available?: () => boolean): PaletteAction =>
+        ({ label, run, available, keys: () => rows.find(row => row.label() === label())?.keys() ?? [] });
+      // An action on the chat's view goes back to the chat first, so it is not done out of sight (CodeRabbit on #1890).
+      const inChat = (run: () => void) => (): void => { deps.palette?.showChat?.(); run(); };
+      return [
+        keyed(() => t('New chat'), () => $('newChat').click()),
+        keyed(() => t('Find in chat'), inChat(() => chatFind?.open()), () => selectedId !== null),
+        ...(['review', 'terminal', 'files', 'agents'] as const).map(view => keyed(
+          () => t(view === 'review' ? 'Review' : view === 'terminal' ? 'Terminal' : view === 'files' ? 'Files' : 'Sub-agents'),
+          // A terminal takes the keyboard itself; the other views put it on their tab.
+          inChat(() => docks.activate(view, { focus: view !== 'terminal' })), () => docks.canActivate(view))),
+        ...(deps.palette?.actions() ?? [])
+      ];
+    },
+    settings: query => deps.palette?.settings(query) ?? [],
+    // An action chosen for one chat never runs for the next one (CodeRabbit on #1890).
+    epoch: () => `${selectionGeneration}:${selectedId ?? ''}:${selectedProjectId ?? ''}`
   });
   $('sessionList').addEventListener('click', (event) => {
     const row = (event.target as HTMLElement).closest<HTMLElement>('[data-id]');

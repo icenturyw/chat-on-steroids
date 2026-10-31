@@ -371,6 +371,22 @@ const configSchema = z.object({
     chatBrowser: z.enum(CHAT_BROWSERS).optional().default('chrome'),
     /** Where a minimized built-in browser window goes. */
     cosBrowserMinimize: z.enum(['taskbar', 'tray']).optional().default('taskbar'),
+    /**
+     * #1804: ask before a desktop step takes the real mouse or keyboard. Off unless chosen. A damaged
+     * value keeps asking (always), so a hand edit or a downgrade never turns the question off silently.
+     */
+    desktopAsk: z.enum(['off', 'active', 'always']).optional().catch(() => {
+      logWarn('config: the saved ui.desktopAsk was damaged; the app asks before every desktop step until it is chosen again');
+      return 'always' as const;
+    }),
+    /**
+     * Desktop control for a call the app cannot tie to a chat (see mcp/desktop-caller.ts). Off unless
+     * chosen, and separate from multiAgent.allowUnattributedCalls on purpose.
+     */
+    desktopUnattributed: z.boolean().optional().catch(() => {
+      logWarn('config: the saved ui.desktopUnattributed was damaged; desktop control is used only for chats the app can name until it is chosen again');
+      return undefined;
+    }),
     developerMode: z.boolean().optional(),
     playfulStatus: z.boolean().optional(),
     playfulContinue: z.boolean().optional(),
@@ -389,6 +405,11 @@ const configSchema = z.object({
       : typeof value === 'string' ? value.trim().slice(0, 300) || undefined : 'damaged').optional(),
     /** Keep the chat at its end while it grows, in the app and on ChatGPT, until the reader scrolls up. */
     followOutput: z.boolean().optional().default(true),
+    /** Each chat message's time above it. Off unless chosen; a damaged value reads as off. */
+    showMessageTimes: z.boolean().optional().catch(() => {
+      logWarn('config: the saved ui.showMessageTimes was damaged; message times stay hidden until the switch is set again');
+      return undefined;
+    }),
     mentionCore: z.boolean().optional().default(true),
     mentionPlugins: z.boolean().optional().default(false),
     language: z.enum(UI_LANGUAGES).optional(),
@@ -456,7 +477,7 @@ const configSchema = z.object({
     // Dark is the design the app is drawn for, and a config written before the theme
     // existed has no stored answer to override — so it is the default rather than the
     // fallback. An explicit `light` is somebody's own choice and is never touched.
-    theme: z.enum(['light', 'dark']).optional().default('dark')
+    theme: z.enum(['light', 'dark', 'system']).optional().default('dark')
   }),
   // Whole sections are optional, so a config written by an older build keeps working
   // and simply gains the new features switched off. The default object is spelled out

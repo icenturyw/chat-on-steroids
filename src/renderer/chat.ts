@@ -1043,7 +1043,8 @@ function sessionBadges(summary: SessionSummary): Badge[] {
   // waiting on an approval card or a recovery that gave up cannot go on without them, and a blocked
   // chat is the app actively refusing its work; the user came to the list to find them at a glance.
   if (approvalChats.has(summary.conversationId)) badges.push({ text: 'Needs approval', tone: 'is-failed' });
-  if (stoppedChats.has(summary.conversationId)) badges.push({ text: 'Recovery stopped', tone: 'is-failed' });
+  // Its quick reloads did not collect the step; slow retries go on (2026-10-31).
+  if (stoppedChats.has(summary.conversationId)) badges.push({ text: 'Recovery slowed', tone: 'is-failed' });
   if (blockedChats.has(summary.conversationId)) badges.push({ text: 'blocked', tone: 'is-failed' });
   if (origin?.kind === 'worker') badges.push({ text: origin.agentId ?? 'worker', tone: '' });
   else if (origin?.kind === 'resume') badges.push({ text: 'resumed', tone: '' });
@@ -1782,7 +1783,7 @@ type ChatAttention = 'approval' | 'recovery' | 'blocked' | 'failed';
 const ATTENTION_ORDER: readonly ChatAttention[] = ['approval', 'recovery', 'blocked', 'failed'];
 const ATTENTION: Record<ChatAttention, { icon: string; label: () => string }> = {
   approval: { icon: 'i-lock', label: () => t('Needs approval') },
-  recovery: { icon: 'i-retry', label: () => t('Recovery stopped') },
+  recovery: { icon: 'i-retry', label: () => t('Recovery slowed') },
   blocked: { icon: 'i-ban', label: () => t('Blocked') },
   failed: { icon: 'i-warning', label: () => t('Failed') }
 };
@@ -5790,14 +5791,20 @@ function stoppedTurnEnd(event: SessionEvent, history: readonly SessionEvent[]): 
     (later.kind === 'turn_start' || later.kind === 'turn_end'));
 }
 
+/** How far apart seen and written must be before a row shows when its message was written. */
+const AUTHORED_TIME_GAP_MS = 5 * 60_000;
+
 function eventRow(event: SessionEvent): HTMLElement {
   const row = el('div', `ev ev-${event.kind}`);
   // A note the app filed about its own work (a recovery reload), not ChatGPT's phase caption.
   if (event.kind === 'progress' && event.source === 'app') row.dataset.appNote = '';
   if (event.kind === 'assistant_message' && !withoutMessageReaction(event.message.text).trim()) row.hidden = true;
   tagImageRow(row, event);
-  // When the message was written (the page's own time) over when the app saw it (CodeRabbit on #1948).
-  const time = rowTime(authoredTimeOf(event) ?? event.time);
+  // When the app saw it, the same clock as the question above it. Only a message the app saw long
+  // after it was written (an earlier answer read after a reload) shows when it was written: ChatGPT's
+  // clock and this computer's differ by seconds, so mixed, an answer read a minute before its question.
+  const authored = authoredTimeOf(event);
+  const time = rowTime(authored !== undefined && event.time - authored > AUTHORED_TIME_GAP_MS ? authored : event.time);
   const body = el('div', 'ev-body');
   const currentWorker = sessions.find(session => session.id === selectedId)?.origin;
   if (event.agent && event.agent !== 'prime' && !(currentWorker?.kind === 'worker' && currentWorker.agentId === event.agent)) {

@@ -47,6 +47,60 @@ it('shows unknown tool usage separately from verified native models, without pri
   expect(document.querySelector('.usage-days-message-model')!.textContent).toContain('按模型统计的已确认消息');
   setLanguage('en');
 });
+it('compares unrecorded historical usage at an explicit rate and restores or clears that preference without assigning a model', async () => {
+  dom = new JSDOM(readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8'), { url: 'https://local.test/' });
+  vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document); vi.stubGlobal('localStorage', dom.window.localStorage);
+  const unknown = { model: 'unknown', reasoningEffort: null, assumed: true, tokens: 1_102_243_917 };
+  const data: UsageOverview = { contextTokenCap: 400_000, tokens: unknown.tokens, models: [unknown],
+    days: [{ date: '2026-11-01', tokens: unknown.tokens, models: [unknown] }], projects: [], sessions: 512,
+    limits: [], messages: { through: Date.now(), days: [] } };
+  const getUsage = vi.fn(async () => ({ ok: true, data }));
+  Object.assign(dom.window, { api: { getUsage } });
+  const { initLanguage } = await import('../src/renderer/i18n.js'); initLanguage();
+  const usage = await import('../src/renderer/usage.js'); usage.initUsage(); await usage.refreshUsage();
+  const rate = () => dom.window.document.querySelector<HTMLInputElement>('[data-usage-unrecorded-rate]')!;
+  const cost = () => dom.window.document.getElementById('usageTotalCost')!.querySelector('strong')!.textContent;
+  const setRate = (value: string) => { rate().value = value; rate().dispatchEvent(new dom.window.Event('input')); };
+  expect(rate()).not.toBeNull(); expect(rate().value).toBe('');
+  expect(dom.window.document.querySelector('.usage-days-model')!.textContent).toContain('Rate unknown');
+  setRate('0.2');
+  expect(cost()).toBe(`≈ ${usd(264.54)}`);
+  expect(dom.window.document.getElementById('usageCost')!.textContent).toContain('Unrecorded models use your comparison rate of 0.2');
+  expect(dom.window.document.querySelector('.usage-days-model')!.textContent).toContain('Model not recorded');
+  expect(dom.window.document.querySelector('.usage-days-model')!.textContent).not.toContain('gpt-6');
+  expect(data.models).toEqual([unknown]); expect(unknown.model).toBe('unknown');
+  expect(getUsage).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(dom.window.localStorage.getItem('usage-formula-v1')!).unrecordedRate).toBe(0.2);
+  setRate('-1'); expect(cost()).toBe(`≈ ${usd(264.54)}`);
+  vi.resetModules();
+  const restored = await import('../src/renderer/usage.js'); restored.initUsage(); await restored.refreshUsage();
+  expect(rate().value).toBe('0.2'); expect(cost()).toBe(`≈ ${usd(264.54)}`);
+  const field = rate(), restoredLanguage = await import('../src/renderer/i18n.js'); restoredLanguage.setLanguage('zh-CN');
+  expect(field.closest('label')!.textContent).toContain('模型未记录时的比较单价'); restoredLanguage.setLanguage('en');
+  setRate('0'); expect(cost()).toBe(`≈ ${usd(0)}`);
+  setRate('');
+  vi.resetModules();
+  const cleared = await import('../src/renderer/usage.js'); cleared.initUsage(); await cleared.refreshUsage();
+  expect(rate().value).toBe('');
+  expect(dom.window.document.querySelector('.usage-days-model')!.textContent).toContain('Rate unknown');
+});
+it('keeps the lower-bound marker when an explicit unrecorded comparison still leaves another model unpriced', async () => {
+  dom = new JSDOM(readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8'), { url: 'https://local.test/' });
+  vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document); vi.stubGlobal('localStorage', dom.window.localStorage);
+  dom.window.localStorage.setItem('usage-formula-v1', JSON.stringify({ divisor: 2, multiplier: 1.2, rates: {}, unrecordedRate: 0.2 }));
+  const models = ['unknown', 'model-without-rate'].map(model => ({ model, reasoningEffort: null, assumed: model === 'unknown', tokens: 1e6 }));
+  const data: UsageOverview = { contextTokenCap: 400_000, tokens: 2e6, models,
+    days: [{ date: '2026-11-01', tokens: 2e6, models }], projects: [], sessions: 2, limits: [], messages: { through: Date.now(), days: [] } };
+  Object.assign(dom.window, { api: { getUsage: async () => ({ ok: true, data }) } });
+  const usage = await import('../src/renderer/usage.js'); usage.initUsage(); await usage.refreshUsage();
+  expect(dom.window.document.querySelector('#usageTotalCost strong')!.textContent).toBe(`≥ ${usd(0.24)}`);
+  expect(dom.window.document.querySelector('.usage-bars-scale')!.textContent).toBe(`≥ ${usd(0.24)}`);
+  const rows = [...dom.window.document.querySelectorAll('.usage-days-model tr')];
+  expect(rows.find(row => row.textContent!.includes('Model not recorded'))!.textContent).toContain(`≈ ${usd(0.24)}`);
+  expect(rows.find(row => row.textContent!.includes('model-without-rate'))!.textContent).toContain('Rate unknown');
+  expect(dom.window.document.getElementById('usageCost')!.textContent).toContain('1,000,000 tokens have no rate');
+  expect(dom.window.document.getElementById('usageCost')!.textContent).toContain('Unrecorded models use your comparison rate of 0.2');
+});
 it('chooses the week start from a weekday menu, keeps exact counts, and restores the weekday after reload', async () => {
   dom = new JSDOM(readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8'), { url: 'https://local.test/' });
   vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document); vi.stubGlobal('localStorage', dom.window.localStorage);
@@ -199,6 +253,42 @@ it.each([256_000, 400_000])('shows the calculated %i context cap and edits formu
   restored.initUsage(); await restored.refreshUsage();
   expect(field('usageDivisor').value).toBe('4'); expect(field('usageMultiplier').value).toBe('1');
   expect(cost()).toContain(usd(0.7));
+});
+
+it('prices GPT-6 Extra High using the labeled Sol comparison and preserves manual edits after reload', async () => {
+  dom = new JSDOM(readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8'), { url: 'https://local.test/' });
+  vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document); vi.stubGlobal('localStorage', dom.window.localStorage);
+  const models = ['gpt-6', 'gpt-6-thinking'].map(model => ({ model, reasoningEffort: 'xhigh', assumed: false, tokens: 1e6 }));
+  const data: UsageOverview = { contextTokenCap: 400_000, messages: { through: Date.now(), days: [] }, tokens: 2e6, models,
+    days: [{ date: '2026-11-01', tokens: 2e6, models }], projects: [], sessions: 1, limits: [] };
+  const getUsage = vi.fn(async () => ({ ok: true, data }));
+  Object.assign(dom.window, { api: { getUsage } });
+  const { initLanguage, setLanguage } = await import('../src/renderer/i18n.js'); initLanguage();
+  const usage = await import('../src/renderer/usage.js'); usage.initUsage(); await usage.refreshUsage();
+  const rate = () => dom.window.document.querySelector('input[aria-label="gpt-6-thinking cached-input USD per million tokens"]') as HTMLInputElement;
+  const cost = () => dom.window.document.getElementById('usageTotalCost')!.textContent;
+  expect(rate().value).toBe('0.2');
+  expect(rate().closest('label')!.textContent).toContain('comparison baseline: gpt-6-sol');
+  expect(rate().closest('label')!.textContent).not.toContain('official');
+  expect(cost()).toContain(usd(0.48));
+  expect(dom.window.document.querySelector('.usage-days-model')!.textContent).toContain('gpt-6-thinking · xhigh');
+  expect(dom.window.document.querySelector('.usage-days-model')!.textContent).not.toContain('Rate unknown');
+  const thinkingRate = rate();
+  setLanguage('zh-CN');
+  expect(thinkingRate.closest('label')!.textContent).toContain('比较基准：gpt-6-sol');
+  setLanguage('en');
+  rate().value = '0.3'; rate().dispatchEvent(new dom.window.Event('input'));
+  expect(cost()).toContain(usd(0.6));
+  expect(getUsage).toHaveBeenCalledTimes(1);
+  vi.resetModules();
+  const restored = await import('../src/renderer/usage.js'); restored.initUsage(); await restored.refreshUsage();
+  expect(rate().value).toBe('0.3');
+  expect(cost()).toContain(usd(0.6));
+  rate().value = ''; rate().dispatchEvent(new dom.window.Event('input'));
+  vi.resetModules();
+  const cleared = await import('../src/renderer/usage.js'); cleared.initUsage(); await cleared.refreshUsage();
+  expect(rate().value).toBe('');
+  expect(cost()).toContain(`≥ ${usd(0.24)}`);
 });
 
 it('shows the Sol picker alias rate and preserves an explicitly cleared rate after reload', async () => {

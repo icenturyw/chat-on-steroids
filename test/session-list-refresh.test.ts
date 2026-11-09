@@ -477,6 +477,30 @@ it('serves repeated Usage metadata from the shared index without disk rereads', 
   expect(reads).not.toHaveBeenCalled(); expect(directories).not.toHaveBeenCalled();
 });
 
+it('projects canonical revisions to Usage without changing public activity or rereading metadata', async () => {
+  const session = await createSession({ title: 'Usage model evidence', conversationId: 'usage-chat' });
+  const reply = { time: 1, source: 'extension', kind: 'assistant_message', messageId: 'reply',
+    final: true, message: { text: 'same answer', chars: 11, truncated: false } } as const;
+  await upsertMessageEvent(session.id, reply);
+  const before = (await listUsageSessions()).find(row => row.id === session.id)!;
+  const enriched = { ...reply, resolvedModel: 'gpt-6-pro' };
+  expect(await upsertMessageEvent(session.id, enriched)).toMatchObject({ changed: true, contentChanged: false });
+  const after = (await listUsageSessions()).find(row => row.id === session.id)!;
+  expect(after).toMatchObject({ updatedAt: before.updatedAt, events: before.events, estimatedTokens: before.estimatedTokens });
+  expect(after.historySeq).toBeGreaterThan(before.historySeq);
+  expect(await getSession(session.id)).not.toHaveProperty('historySeq');
+  expect(await upsertMessageEvent(session.id, enriched)).toMatchObject({ changed: false });
+  expect((await listUsageSessions()).find(row => row.id === session.id)!.historySeq).toBe(after.historySeq);
+  await endSession(session.id);
+  expect((await listUsageSessions()).find(row => row.id === session.id)!.historySeq).toBe(after.historySeq);
+  resetSessionStoreForTests();
+  expect((await listUsageSessions()).find(row => row.id === session.id)!.historySeq).toBe(after.historySeq);
+  const reads = vi.spyOn(fs, 'readFile');
+  const directories = vi.spyOn(fs, 'readdir');
+  expect((await listUsageSessions()).find(row => row.id === session.id)!.historySeq).toBe(after.historySeq);
+  expect(reads).not.toHaveBeenCalled(); expect(directories).not.toHaveBeenCalled();
+});
+
 
 it('omits exact helper origins before pagination while retaining ordinary lookalike chats and helper recordings after restart', async () => {
   const ordinary = await createSession({ title: 'You are a task planner not the user', conversationId: 'ordinary-chat' });

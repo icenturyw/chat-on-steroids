@@ -1,6 +1,6 @@
 import { currentLanguage, ui, t, tn } from './i18n.js';
 import { $, el, run, toast } from './dom.js';
-import { DEFAULT_USAGE_FORMULA, usageDateKey as dateKey, usageEstimate, usageMessageTotals, usageModelGroups, usageRate, usageWeekStart, UNKNOWN_USAGE_MODEL, type UsageFormula, type UsageOverview } from '../shared/usage.js';
+import { DEFAULT_USAGE_FORMULA, usageComparisonModel, usageDateKey as dateKey, usageEstimate, usageMessageTotals, usageModelGroups, usageRate, usageWeekStart, UNKNOWN_USAGE_MODEL, type UsageFormula, type UsageOverview } from '../shared/usage.js';
 import type { ProviderUsage } from '../shared/provider-usage.js';
 let snapshot: UsageOverview | null = null;
 let projectNames = new Map<string, string>();
@@ -122,15 +122,23 @@ export async function refreshUsage(fresh = false): Promise<void> {
 function paintRates(): void {
   if (!snapshot) return;
   const host = $('usageRates'); host.replaceChildren();
-  for (const model of [...new Set(snapshot.models.map(row => row.model).filter(model => model !== UNKNOWN_USAGE_MODEL))].sort()) {
+  for (const model of [...new Set(snapshot.models.map(row => row.model))].sort()) {
     const label = el('label', 'setting'); const text = el('span', 'setting-text');
-    text.append(el('b', '', model), el('em', '', () => usageRate(model, DEFAULT_USAGE_FORMULA) !== undefined ? t("USD / 1M cached input · editable official baseline, checked 27 September 2026") : t("USD / 1M cached input · enter a verified comparison rate")));
+    const unrecorded = model === UNKNOWN_USAGE_MODEL;
+    const comparison = usageComparisonModel(model);
+    text.append(el('b', '', () => unrecorded ? t("Comparison rate for unrecorded models") : model), el('em', '', () => unrecorded
+      ? t("USD / 1M estimated tokens · comparison only; leave blank to exclude.")
+      : comparison
+      ? t("USD / 1M cached input · comparison baseline: {0}", [comparison])
+      : usageRate(model, DEFAULT_USAGE_FORMULA) !== undefined ? t("USD / 1M cached input · editable official baseline, checked 27 September 2026") : t("USD / 1M cached input · enter a verified comparison rate")));
     const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.step = '0.01'; ui(input, 'placeholder', () => t("Unknown rate")); input.value = usageRate(model, formula)?.toString() ?? '';
-    ui(input, 'aria-label', () => t("{0} cached-input USD per million tokens", [model]));
+    if (unrecorded) input.dataset.usageUnrecordedRate = '';
+    ui(input, 'aria-label', () => unrecorded ? t("Comparison rate for unrecorded models") : t("{0} cached-input USD per million tokens", [model]));
     input.addEventListener('input', () => {
-      if (input.value === '') formula.rates[model] = null;
-      else if (input.validity.valid && Number.isFinite(input.valueAsNumber)) formula.rates[model] = input.valueAsNumber;
-      else return;
+      if (input.value !== '' && (!input.validity.valid || !Number.isFinite(input.valueAsNumber))) return;
+      const value = input.value === '' ? null : input.valueAsNumber;
+      if (unrecorded) formula.unrecordedRate = value;
+      else formula.rates[model] = value;
       saveFormula(); paintCost();
     });
     label.append(text, input); host.append(label);
@@ -147,11 +155,13 @@ function paintCost(): void {
   const total = usageEstimate(snapshot.models, formula);
   // Tokens without a rate make the priced sum a lower bound: "≥ $0.29", which fits the card on one
   // line and reads in every language; the hint and the sentence below name the unpriced tokens.
-  const costText = (estimate: ReturnType<typeof usageEstimate>) => estimate.unpricedTokens > 0 ? `≥ ${money.format(estimate.cost)}` : money.format(estimate.cost);
+  const costText = (estimate: ReturnType<typeof usageEstimate>) => `${estimate.unpricedTokens > 0 ? '≥ ' : estimate.comparisonTokens > 0 ? '≈ ' : ''}${money.format(estimate.cost)}`;
+  const comparisonNote = (estimate: ReturnType<typeof usageEstimate>) => estimate.comparisonTokens > 0
+    ? t("Unrecorded models use your comparison rate of {0} USD per million tokens.", [formula.unrecordedRate!]) : '';
   const costSummary = document.getElementById('usageTotalCost');
   if (costSummary) {
     ui(costSummary.querySelector('strong')!, 'textContent', () => costText(total));
-    ui(costSummary, 'data-usage-hint', () => t('{0} estimated tokens; {1} have no comparison rate. Cached-input equivalent, not a bill.', [Math.round(total.tokens).toLocaleString(currentLanguage()), Math.round(total.unpricedTokens).toLocaleString(currentLanguage())]));
+    ui(costSummary, 'data-usage-hint', () => [t('{0} estimated tokens; {1} have no comparison rate. Cached-input equivalent, not a bill.', [Math.round(total.tokens).toLocaleString(currentLanguage()), Math.round(total.unpricedTokens).toLocaleString(currentLanguage())]), comparisonNote(total)].filter(Boolean).join(' '));
   }
   const daily = snapshot.days.map(day => ({ ...day, ...usageEstimate(day.models, formula) }));
   for (const [label, number] of [['Processed tokens · est.', total.tokens], ['Peak daily tokens', Math.max(0, ...daily.map(day => day.tokens))]] as const) {
@@ -210,7 +220,7 @@ function paintCost(): void {
   setTimeout(() => { const box = heat.parentElement; if (box && box.scrollWidth > box.clientWidth) box.scrollLeft = box.scrollWidth; }, 0);
   ui($('usageHeatmapCaption'), 'textContent', () => t("Estimated context processed per tool call · last 52 weeks"));
   ui($('usageFormula'), 'textContent', () => t("Final frontend context (capped at {2} tokens for this estimate) × unique tool calls ÷ {0} × each model’s cached-input rate ÷ 1M × {1}.", [formula.divisor, formula.multiplier, snapshot!.contextTokenCap.toLocaleString(currentLanguage())]));
-  ui($('usageCost'), 'textContent', () => t("{0} estimated equivalent. {1}This is a comparison, not a bill.", [costText(total), total.unpricedTokens ? t("{0} tokens have no rate. ", [Math.round(total.unpricedTokens).toLocaleString(currentLanguage())]) : '']));
+  ui($('usageCost'), 'textContent', () => [t("{0} estimated equivalent. {1}This is a comparison, not a bill.", [costText(total), total.unpricedTokens ? t("{0} tokens have no rate. ", [Math.round(total.unpricedTokens).toLocaleString(currentLanguage())]) : '']), comparisonNote(total)].filter(Boolean).join(' '));
   const modelTable = el('table', 'usage-table'); const modelHead = el('tr');
   for (const title of ['Recorded model / effort', 'Estimated tokens', 'Estimated equivalent']) modelHead.append(el('th', '', () => t(title)));
   modelTable.append(modelHead);
@@ -220,7 +230,7 @@ function paintCost(): void {
       ? `${t("Model not recorded")} · ${entry.reasoningEffort ?? t("effort unknown")}`
       : `${entry.model} · ${entry.reasoningEffort ?? t("effort unknown")}${entry.assumed ? t(" (assumed)") : ''}`);
     usageHint(name, () => entry.model === UNKNOWN_USAGE_MODEL
-      ? t("No model was recorded for these tool calls. Their cost has no comparison rate.")
+      ? comparisonNote(estimate) || t("No model was recorded for these tool calls. Their cost has no comparison rate.")
       : t("Recorded IDs: {0}", [[...new Set(entry.sources.map(source => source.model))].join(', ')]));
     row.append(name, el('td', '', () => Math.round(estimate.tokens).toLocaleString(currentLanguage())), el('td', '', () => estimate.unpricedTokens > 0 && estimate.unpricedTokens === estimate.tokens ? t("Rate unknown") : costText(estimate))); modelTable.append(row);
   }
@@ -237,7 +247,8 @@ function paintCost(): void {
     chart.append(bar);
   }
   // Scale and range at a glance: the peak day's amount on top, the first and last day below.
-  const scale = el('div', 'usage-bars-scale', () => money.format(top));
+  const peakDay = recent.find(day => day.cost === top);
+  const scale = el('div', 'usage-bars-scale', () => peakDay ? costText(peakDay) : money.format(0));
   const axis = el('div', 'usage-bars-axis');
   if (recent.length) axis.append(el('span', '', () => dayLabel(recent[0]!.date)), el('span', '', () => dayLabel(recent[recent.length - 1]!.date)));
   const breakdown = el('details', 'usage-breakdown');
@@ -390,7 +401,9 @@ export function initUsage(): void {
   try {
     const saved = JSON.parse(localStorage.getItem(FORMULA_KEY) ?? 'null');
     if (saved && Number.isFinite(saved.divisor) && saved.divisor > 0 && Number.isFinite(saved.multiplier) && saved.multiplier >= 0 && saved.rates && typeof saved.rates === 'object' && !Array.isArray(saved.rates)) {
-      formula = { divisor: saved.divisor, multiplier: saved.multiplier, rates: { ...DEFAULT_USAGE_FORMULA.rates, ...Object.fromEntries(Object.entries(saved.rates).filter(([key, value]) => key.length <= 100 && (value === null || typeof value === 'number' && Number.isFinite(value) && value >= 0))) } as UsageFormula['rates'] };
+      formula = { divisor: saved.divisor, multiplier: saved.multiplier,
+        ...(saved.unrecordedRate === null || typeof saved.unrecordedRate === 'number' && Number.isFinite(saved.unrecordedRate) && saved.unrecordedRate >= 0 ? { unrecordedRate: saved.unrecordedRate } : {}),
+        rates: { ...DEFAULT_USAGE_FORMULA.rates, ...Object.fromEntries(Object.entries(saved.rates).filter(([key, value]) => key.length <= 100 && (value === null || typeof value === 'number' && Number.isFinite(value) && value >= 0))) } as UsageFormula['rates'] };
     }
   } catch { /* Invalid display preferences use the documented default. */ }
   for (const [key, id] of [['divisor', 'usageDivisor'], ['multiplier', 'usageMultiplier']] as const) {

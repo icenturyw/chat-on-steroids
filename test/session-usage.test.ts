@@ -267,6 +267,37 @@ describe('passive usage limits and canonical token totals', () => {
     expect((await usage.usageOverview()).tokens).toBe(first.tokens);
     expect(store.readEvents).not.toHaveBeenCalled();
   });
+  it('rebuilds warm and persisted usage when only canonical model evidence changes', async () => {
+    const summary = { id: 'one', updatedAt: 100, events: 3, estimatedTokens: 3, historySeq: 3 };
+    const events = [
+      { kind: 'user_message', time: now - 3, messageId: 'question', turnId: 'turn', message: { text: 'aaaa' } },
+      { kind: 'tool_call', time: now - 2, turnId: 'turn', call: { callId: 'a', conversationId: 'chat', args: { text: 'bbbb' }, result: { text: '' }, summary: { title: '' } } },
+      { kind: 'assistant_message', time: now - 1, messageId: 'reply', turnId: 'turn', final: true, message: { text: 'cccc' } }
+    ];
+    store.listUsageSessions.mockResolvedValue([summary]); store.readEvents.mockResolvedValue(events);
+    const first = await usage.usageOverview();
+    expect(first.models).toEqual([{ model: 'unknown', reasoningEffort: null, assumed: true, tokens: 1.5 }]);
+    const stale = structuredClone(durable.writeDurableSoon.mock.calls.at(-1)![1]);
+    // The canonical write changes neither event count, token weight nor the original time.
+    store.listUsageSessions.mockResolvedValue([{ ...summary, historySeq: 4 }]);
+    store.readEvents.mockResolvedValue([...events.slice(0, -1), { ...events.at(-1), resolvedModel: 'gpt-6-pro' }]);
+    const refined = await usage.usageOverview();
+    expect(refined.tokens).toBe(first.tokens);
+    expect(refined.models).toEqual([{ model: 'gpt-6-pro', reasoningEffort: null, assumed: false, tokens: 1.5 }]);
+    expect(refined.recordedMessagesByModel).toEqual([{ model: 'gpt-6-pro', reasoningEffort: null, messages: 1 }]);
+    expect(store.readEvents).toHaveBeenCalledTimes(2);
+    await usage.usageOverview();
+    expect(store.readEvents).toHaveBeenCalledTimes(2);
+    vi.resetModules(); durable.readDurable.mockResolvedValue(stale); store.readEvents.mockClear();
+    usage = await import('../src/main/session/usage.js');
+    expect((await usage.usageOverview()).models).toEqual(refined.models);
+    expect(store.readEvents).toHaveBeenCalledTimes(1);
+    const corrected = structuredClone(durable.writeDurableSoon.mock.calls.at(-1)![1]);
+    vi.resetModules(); durable.readDurable.mockResolvedValue(corrected); store.readEvents.mockClear();
+    usage = await import('../src/main/session/usage.js');
+    expect((await usage.usageOverview()).models).toEqual(refined.models);
+    expect(store.readEvents).not.toHaveBeenCalled();
+  });
   it('caps long frontend estimates before aggregation while preserving raw context and short successors', async () => {
     const first = new Date(2026, 8, 4, 12).getTime();
     const second = new Date(2026, 8, 5, 12).getTime();
@@ -406,7 +437,7 @@ describe('model attribution and equivalent cost', () => {
     expect(result.models).toEqual([{ model: 'unknown', reasoningEffort: null, assumed: true, tokens: 0.5 }]);
     const { usageEstimate, DEFAULT_USAGE_FORMULA } = await import('../src/shared/usage.js');
     expect(usageEstimate(result.models, { ...DEFAULT_USAGE_FORMULA, rates: { unknown: 999 } })).toEqual({
-      tokens: 0.5, cost: 0, unpricedTokens: 0.5
+      tokens: 0.5, cost: 0, unpricedTokens: 0.5, comparisonTokens: 0
     });
   });
   it('attributes a call to a server-resolved final only for the same native question and exact turn', async () => {
@@ -521,14 +552,14 @@ describe('model attribution and equivalent cost', () => {
       { model: 'b', reasoningEffort: 'low', assumed: false, tokens: 2e6 },
       { model: 'unknown', reasoningEffort: null, assumed: false, tokens: 1e6 }
     ];
-    expect(usageEstimate(rows, { divisor: 2, multiplier: 1.2, rates: { a: 0.4, b: 1 } })).toEqual({ tokens: 4e6, cost: 2.88, unpricedTokens: 1e6 });
-    expect(usageEstimate(rows, { divisor: 4, multiplier: 1, rates: { a: 0, b: 1 } })).toEqual({ tokens: 2e6, cost: 1, unpricedTokens: 0.5e6 });
+    expect(usageEstimate(rows, { divisor: 2, multiplier: 1.2, rates: { a: 0.4, b: 1 } })).toEqual({ tokens: 4e6, cost: 2.88, unpricedTokens: 1e6, comparisonTokens: 0 });
+    expect(usageEstimate(rows, { divisor: 4, multiplier: 1, rates: { a: 0, b: 1 } })).toEqual({ tokens: 2e6, cost: 1, unpricedTokens: 0.5e6, comparisonTokens: 0 });
     expect(rows[0]!.tokens).toBe(1e6);
   });
   it('prices the recorded Sol picker ID without changing its identity or overriding saved rates', async () => {
     const { DEFAULT_USAGE_FORMULA, usageEstimate } = await import('../src/shared/usage.js');
     const rows = [{ model: 'gpt-5-6-thinking', reasoningEffort: 'high', assumed: false, tokens: 427245 }];
-    expect(usageEstimate(rows, DEFAULT_USAGE_FORMULA)).toEqual({ tokens: 427245, cost: 0.2050776, unpricedTokens: 0 });
+    expect(usageEstimate(rows, DEFAULT_USAGE_FORMULA)).toEqual({ tokens: 427245, cost: 0.2050776, unpricedTokens: 0, comparisonTokens: 0 });
     for (const rate of [null, 0, 0.8]) {
       const estimate = usageEstimate(rows, { ...DEFAULT_USAGE_FORMULA, rates: { ...DEFAULT_USAGE_FORMULA.rates, 'gpt-5-6-thinking': rate } });
       expect(estimate.unpricedTokens).toBe(rate === null ? 427245 : 0);
@@ -560,19 +591,21 @@ describe('model attribution and equivalent cost', () => {
     expect(groups[0]!.sources).toHaveLength(4);
     expect(usageEstimate(groups[1]!.sources, DEFAULT_USAGE_FORMULA).cost).toBeCloseTo(0.48);
     const formula = { ...DEFAULT_USAGE_FORMULA, rates: { ...DEFAULT_USAGE_FORMULA.rates, '5.6': null, 'gpt-5-6-thinking': 0, 'gpt-5.6': 0.8 } };
-    expect(usageEstimate(groups[0]!.sources, formula)).toEqual({ tokens: 4e6, cost: 1.44, unpricedTokens: 1e6 });
+    expect(usageEstimate(groups[0]!.sources, formula)).toEqual({ tokens: 4e6, cost: 1.44, unpricedTokens: 1e6, comparisonTokens: 0 });
     expect(usageEstimate(rows.slice(-1), DEFAULT_USAGE_FORMULA).unpricedTokens).toBe(1e6);
     expect(rows[0]!.model).toBe('5.6');
   });
 });
 
-it('prices ChatGPT 5.5 IDs as GPT-5.5 and knows the GPT-6 Sol and Luna rates, without guessing plain gpt-6', async () => {
-  const { DEFAULT_USAGE_FORMULA: formula, usageRate } = await import('../src/shared/usage.js');
+it('prices ChatGPT 5.5 IDs as GPT-5.5 and uses the chosen Sol comparison baseline for ChatGPT GPT-6', async () => {
+  const { DEFAULT_USAGE_FORMULA: formula, usageRate, usageModel } = await import('../src/shared/usage.js');
   for (const id of ['5.5', 'gpt-5-5', 'gpt-5-5-instant', 'gpt-5-5-thinking']) expect(usageRate(id, formula)).toBe(0.5);
   expect(usageRate('gpt-6-sol', formula)).toBe(0.2);
   expect(usageRate('gpt-6-luna', formula)).toBe(0.01);
-  // Which API model ChatGPT's plain GPT-6 corresponds to is not established; it stays user-priced.
-  expect(usageRate('gpt-6', formula)).toBeUndefined();
+  for (const model of ['gpt-6', 'gpt-6-thinking']) {
+    expect(usageRate(model, formula)).toBe(0.2);
+    expect(usageModel(model)).toBe(model);
+  }
 });
 describe('usage by project', () => {
   const time = new Date(2026, 8, 5, 12).getTime();

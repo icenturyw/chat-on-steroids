@@ -16,7 +16,7 @@ frontend. Explicit call metadata overrides that call. Native user messages witho
 selection evidence reset inheritance; app-injected `input:` rows neither establish
 nor reset it. Frontend changes, session starts and unattributed calls isolate the
 selection. Missing historical selection is shown as **Model not recorded** with unknown
-effort and no comparison rate, never assumed GPT-5.6 High. The usage cache version
+effort and no comparison rate by default, never assumed GPT-5.6 High. The usage cache version
 10 rebuilds existing recorded sessions without changing the source recording.
 A recorded model without effort stays effort-unknown rather than acquiring a default.
 When a native question and a server-resolved final reply share the same recorded
@@ -25,22 +25,52 @@ question. Conflicting replies, missing turn proof, later questions, unrelated
 conversations and explicit per-call models are fenced: none may be overridden
 using a guess. Model/effort in another session is not imported by time proximity.
 
+For tool requests carrying `x-openai-session` without a request id, a selected
+native message's exact structured `openai/session` can establish the browser owner.
+Fiber and content retain only this bounded field and its message identity; the
+bridge commits a one-way digest in the existing correlation ledger before ACK.
+The kernel routes later calls to that exact browser/local-session epoch and rejects
+contradictory request evidence. The conversation alias never supplies a request id
+or a turn: those calls freeze their own proven native turn/model/effort before
+execution. A result arriving after another turn starts retains that snapshot;
+missing model proof cannot be filled from the newer picker. Without this exact
+page evidence, opaque transport histories remain unknown rather than inheriting
+another chat's picker or being retrospectively merged by time.
+
 The existing versioned durable usage cache now stores daily model/effort totals.
-Unchanged session revisions reuse them across process restarts. Changed revisions
-rebuild only that session and removed recordings remove their cached contribution.
+Unchanged session revisions reuse them across process restarts. The revision includes
+the store's canonical `historySeq`: enriching the same message with late model proof
+invalidates its cached attribution even when text, activity time and event counts
+stay unchanged. The shared metadata index retains this existing durable watermark;
+Usage refreshes do not reread every metadata file. Changed revisions rebuild only
+that session and removed recordings remove their cached contribution.
 The model totals and daily totals derive from the same rows, without a second cache.
 
 Usage displays model/effort token totals and cached-input equivalent costs.
 The **Recorded messages by model** table counts native messages with recorded
 model identities independently of tool calls, including chats with zero tool
 calls. Its counts are not token attribution, provider bills or account limits;
-a model that occurs there does not price an unknown-model tool call. Unknown
-tool models have no rate editor, even if an old formula stored an "unknown" rate.
+a model that occurs there does not establish an unknown-model tool call's identity.
+The existing formula editor offers a separate optional **Comparison rate for
+unrecorded models** (`UsageFormula.unrecordedRate`). It is blank by default;
+an explicitly entered number, including zero, compares only unknown-model tokens
+without renaming the model, filling its effort, or changing source recordings.
+The old `rates.unknown` entry is still ignored. This display preference shares
+the existing localStorage formula; clearing it persists null and restores unknown
+cost after reload. `comparisonTokens` marks the amount using this assumption,
+the page explains the selected rate, and affected amounts display `≈` rather than
+claiming a verified model price or a lower bound. Known but unpriced model IDs
+remain unpriced until their own rate is entered.
 The divisor, cost multiplier (default 1.2), and each model's USD-per-million cached-input
 comparison rate are editable display preferences under one localStorage key.
 Changing them projects cached baseline totals without rereading transcripts.
 Verified Sol, Astra and GPT-5.5 rates initialize automatically from the shared
-formula default; other model rates remain unknown until entered. Partial costs expose the
+formula default. ChatGPT's exact `gpt-6` and `gpt-6-thinking` IDs use the explicitly
+selected GPT-6 Sol comparison baseline ($0.20 per million cached input tokens),
+labeled as a comparison in the rate editor. This is a price preference, not an API
+identity alias; raw names and reasoning efforts, including `xhigh`, stay intact.
+Saved exact rates, including zero or a deliberately cleared null, still win. Other
+model rates remain unknown until entered. Partial costs expose the
 unpriced token count and are never presented as a complete bill or official price.
 The static Usage HTML owns the divisor and multiplier controls; renderer startup
 only binds them. The obsolete comparison-model picker and published-price claims
@@ -62,16 +92,18 @@ and missing model balance text no longer assumes a position for the quota rows.
 ## ChatGPT GPT-6 lanes, 7 October 2026
 
 The account catalog lists GPT-6 as two lanes, and messages record them as such:
-`gpt-6` (the picker's Instant, effort `none`) and `gpt-6-thinking` (Medium, High).
+`gpt-6` (the picker's Instant, effort `none`) and `gpt-6-thinking` (Medium, High, Extra High).
 `gpt-6` is ChatGPT's automatic lane: a message sent with it can be answered by
 `gpt-6-thinking`, so the answer's model, not the selection, says which lane ran
 (observed 2026-10-08). GPT-5.6 and
 GPT-5.5 appear the same way (`gpt-5-6-instant` / `gpt-5-6-thinking`). Both lanes
 count toward their generation in the weekly message split. `gpt-5-6-instant`
 joins the existing `gpt-5-6` and `gpt-5-6-thinking` aliases of `gpt-5.6-sol`.
-No official API identity or rate has been established for ChatGPT's `gpt-6`
-lanes, so they stay unpriced (a manual rate can be entered) rather than being
-equated with `gpt-6-sol` or Astra.
+No official API identity has been established for ChatGPT's `gpt-6` lanes.
+Their editable cost comparison now uses GPT-6 Sol's $0.20 cached-input baseline
+by explicit product choice (1 November 2026), without equating either identity
+with Sol or Astra. The [GPT-6 Sol model page](https://developers.openai.com/api/docs/models/gpt-6-sol)
+was checked again on that date and still lists $0.20 per million cached input tokens.
 
 ## Official rate verification, 5 September 2026
 

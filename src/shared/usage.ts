@@ -78,6 +78,8 @@ export interface UsageFormula {
   divisor: number;
   multiplier: number;
   rates: Record<string, number | null>;
+  /** Explicit comparison for model-unrecorded tokens; never evidence of their model or effort. */
+  unrecordedRate?: number | null;
 }
 // Standard short-context cached-input comparison rates verified 2026-09-27 (GPT-6 Sol and Luna added;
 // the earlier rates were unchanged).
@@ -97,6 +99,10 @@ const usageAliases: Readonly<Record<string, string>> = {
   '5.5': 'gpt-5.5', 'gpt-5-5': 'gpt-5.5', 'gpt-5-5-instant': 'gpt-5.5', 'gpt-5-5-thinking': 'gpt-5.5'
 };
 export function usageModel(model: string): string { return Object.hasOwn(usageAliases, model) ? usageAliases[model]! : model; }
+/** An explicit cost comparison, independent of the recorded model's API identity. */
+export function usageComparisonModel(model: string): string | undefined {
+  return model === 'gpt-6' || model === 'gpt-6-thinking' ? 'gpt-6-sol' : undefined;
+}
 /** Group the display while retaining each raw source for its exact manual rate. */
 export function usageModelGroups(rows: readonly UsageModelTokens[]): Array<{ model: string; reasoningEffort: string | null; assumed: boolean; sources: UsageModelTokens[] }> {
   const groups = new Map<string, { model: string; reasoningEffort: string | null; assumed: boolean; sources: UsageModelTokens[] }>();
@@ -110,26 +116,29 @@ export function usageModelGroups(rows: readonly UsageModelTokens[]): Array<{ mod
 }
 /** Explicit per-recorded-ID rates, including zero/null, override equivalent-model defaults. */
 export function usageRate(model: string, formula: UsageFormula): number | null | undefined {
-  // Missing provenance cannot be made billable by entering a rate for the sentinel.
-  if (model === UNKNOWN_USAGE_MODEL) return undefined;
+  // Missing provenance stays unknown. Only this separate, explicit preference may compare it;
+  // a legacy rate stored under the sentinel never establishes that choice.
+  if (model === UNKNOWN_USAGE_MODEL) return Object.hasOwn(formula, 'unrecordedRate') ? formula.unrecordedRate : undefined;
   if (Object.hasOwn(formula.rates, model)) return formula.rates[model];
-  const canonical = usageModel(model);
+  const canonical = usageComparisonModel(model) ?? usageModel(model);
   return Object.hasOwn(formula.rates, canonical) ? formula.rates[canonical] : undefined;
 }
 export function usageModelKey(row: Pick<UsageModelTokens, 'model' | 'reasoningEffort' | 'assumed'>): string {
   return JSON.stringify([row.model, row.reasoningEffort, row.assumed]);
 }
 /** Cache stores the baseline /2 estimate; formula edits are a cheap projection, never a transcript reread. */
-export function usageEstimate(rows: readonly UsageModelTokens[], formula: UsageFormula): { tokens: number; cost: number; unpricedTokens: number } {
-  let tokens = 0, cost = 0, unpricedTokens = 0;
+export function usageEstimate(rows: readonly UsageModelTokens[], formula: UsageFormula): { tokens: number; cost: number; unpricedTokens: number; comparisonTokens: number } {
+  let tokens = 0, cost = 0, unpricedTokens = 0, comparisonTokens = 0;
   for (const row of rows) {
     const amount = row.tokens * 2 / formula.divisor;
     tokens += amount;
     const rate = usageRate(row.model, formula);
-    if (typeof rate === 'number' && Number.isFinite(rate) && rate >= 0) cost += amount / 1e6 * rate * formula.multiplier;
-    else unpricedTokens += amount;
+    if (typeof rate === 'number' && Number.isFinite(rate) && rate >= 0) {
+      cost += amount / 1e6 * rate * formula.multiplier;
+      if (row.model === UNKNOWN_USAGE_MODEL) comparisonTokens += amount;
+    } else unpricedTokens += amount;
   }
-  return { tokens, cost, unpricedTokens };
+  return { tokens, cost, unpricedTokens, comparisonTokens };
 }
 
 /** A local time as `YYYY-MM-DD HH:MM`, which spreadsheets read as a date and time. */

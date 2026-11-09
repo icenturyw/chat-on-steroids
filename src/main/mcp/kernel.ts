@@ -122,9 +122,10 @@ import {
   recordAgentMessage,
   recordProgress,
   recordToolCall,
+  captureToolCallSnapshot,
   sessionIdForConversation
 } from '../session/recorder.js';
-import { requestCorrelation } from '../session/correlation.js';
+import { requestCorrelation, openAiSessionCorrelation } from '../session/correlation.js';
 import { summarizeRunningCall } from '../session/summarize.js';
 import { anyChatBlocked, BLOCKED_CHAT_REFUSAL, isChatBlocked } from '../session/blocked-chats.js';
 import { ROTATION_FENCE_REFUSAL, rotationFenced } from '../rotation-fence.js';
@@ -248,6 +249,11 @@ export interface ToolContext {
   exposedSessionTools?: boolean;
   exposedAgentTools?: boolean;
   /**
+   * Whether the steps-for-the-person tools (#1695) stay registered, for the same reason. They
+   * follow Run programs, and also Read-only over it, which switches the command tools off.
+   */
+  exposedUserRequests?: boolean;
+  /**
    * Whether `find` must stay registered for the lifetime of the endpoint.
    *
    * `find` and the exec pair are mutually exclusive, and that choice cannot be derived
@@ -258,6 +264,8 @@ export interface ToolContext {
    * ever added to. Defaults to the live answer when the caller does not track it.
    */
   exposedFind?: boolean;
+  /** Monotone native Linux tool exposure for one MCP endpoint; execution uses the live opt-in. */
+  exposedLinuxDesktop?: boolean;
 }
 
 export type ToolContent =
@@ -456,19 +464,23 @@ function callerConversation(
   requestId: string | null,
   transportConversation: string | null
 ): string | null {
-  return freshCallOrigin(tool, startedAt, requestId) ?? transportConversation;
+  return freshCallOrigin(tool, startedAt, requestId) ?? openAiSessionCorrelation(transportConversation)?.conversationId ?? transportConversation;
 }
 
-/** Publishes both halves of one exact request proof into the call context. */
+function conflictingSessionOwner(requestId: string | null, transportKey: string | null): boolean {
+  const request = requestCorrelation(requestId), session = openAiSessionCorrelation(transportKey);
+  return Boolean(request && session && (request.conversationId !== session.conversationId || request.sessionId !== session.sessionId));
+}
+
+/** Publishes the native owner and frozen local epoch from the strongest exact proof. */
 function setCallerConversation(context: CallContext, conversationId: string | null): void {
   context.caller.conversationId = conversationId;
-  const exact = conversationId ? requestCorrelation(context.caller.requestId) : null;
-  context.caller.sessionId =
-    exact?.conversationId === conversationId
-      ? exact.sessionId
-      : conversationId
-        ? sessionIdForConversation(conversationId)
-        : null;
+  const exact = conversationId ? requestCorrelation(context.caller.requestId) ?? openAiSessionCorrelation(context.transportKey) : null;
+  context.caller.sessionId = exact?.conversationId === conversationId
+    ? exact.sessionId
+    : conversationId ? sessionIdForConversation(conversationId) : null;
+  context.caller.providerSessionAnchor = exact && exact.conversationId === conversationId && 'providerSessionAnchor' in exact
+    ? exact.providerSessionAnchor : undefined;
 }
 
 /** SDK request context fields used for transport identity. */
@@ -729,6 +741,7 @@ export async function dispatch(
   // opens with the request and closes with it.
   const context: CallContext = {
     recordingContext: parent?.recordingContext ?? (inboundProviderRequest() && requestId ? captureRecordingContext(Date.now()) : null),
+    attributionSnapshot: parent?.attributionSnapshot,
     publication: parent?.publication ?? inboundPublication() ?? { completedAt: null, failed: false },
     startedAt: Date.now(),
     activity: summarizeRunningCall(name, args, emptyEvidence()),
@@ -801,11 +814,32 @@ async function dispatchTracked(
   const isFinish = isFinishCall(name, args);
   const startedAt = context.startedAt;
   const allowUnattributed = context.allowUnattributed === true;
+  // A workflow proof is more specific than a conversation alias, but disagreement grants
+  // neither owner a lease for this call. In particular it must not fall back to anonymous.
+  const sessionOwner = openAiSessionCorrelation(context.transportKey);
+  if (conflictingSessionOwner(requestId, context.transportKey)) {
+    return failIdentity('Conflicting request and OpenAI session ownership; no local tool was run.');
+  }
   // Cheap, non-blocking ingress identity. When the page has already reported this exact
   // request id, identity-sensitive handlers (workspace/session/agents) see it before they
   // touch state. If the page is one tick late this stays null; only handlers that actually
   // require identity wait for their own exact mate. Ordinary absolute reads/execs never wait.
   if (!nested) setCallerConversation(context, callerConversation(name, startedAt, requestId, transportConversation));
+  const sessionIdentityRefusal = async (): Promise<string | null> => {
+    if (conflictingSessionOwner(requestId, context.transportKey)) return 'Conflicting request and OpenAI session ownership; no local tool was run.';
+    if (sessionOwner && await conversationAttachment(sessionOwner.conversationId, sessionOwner.sessionId) === 'unknown') {
+      return 'OpenAI session ownership belongs to a missing local session epoch; no local tool was run.';
+    }
+    return conflictingSessionOwner(requestId, context.transportKey)
+      ? 'Conflicting request and OpenAI session ownership; no local tool was run.' : null;
+  };
+  if (sessionOwner) {
+    const refusal = await sessionIdentityRefusal();
+    if (refusal) return failIdentity(refusal);
+    if (!nested && context.caller.conversationId && context.caller.sessionId) {
+      context.attributionSnapshot = await captureToolCallSnapshot(context.caller.conversationId, context.caller.sessionId, startedAt);
+    }
+  }
   await reconcileAgentRequestOwners().catch(error => {
     logWarn(`Worker ownership recovery deferred: ${error instanceof Error ? error.message : String(error)}`);
   });
@@ -827,16 +861,24 @@ async function dispatchTracked(
   // Identity and the finish hold share one ingress deadline; late proof must not
   // add another complete hold interval to an already waiting provider request.
   const finishDeadline = name === 'session_finish' ? sessionFinishDeadline(startedAt) : null;
-  const identityWindow = (requested: number): number => finishDeadline === null
-    ? requested : Math.min(requested, Math.max(0, finishDeadline - Date.now()));
+  // A step for the person (#1695) waits for its chat at most the ordinary identity window in total,
+  // across every later identity check too (CodeRabbit on #2088).
+  const stepDeadline = name === 'ask_user_to_run' || name === 'user_request_status' ? startedAt + IDENTITY_EVIDENCE_MS : null;
+  const deadline = finishDeadline ?? stepDeadline;
+  const identityWindow = (requested: number): number => deadline === null
+    ? requested : Math.min(requested, Math.max(0, deadline - Date.now()));
   // Windows observation/input gets one short grace even under the opt-in. Exact proof can then
   // alias the observation directly to the durable session, while a genuinely headless caller
   // falls back to its request principal instead of waiting the old full identity window.
-  const needsExactIdentity = name === 'session_finish' || desktopContext || (!allowUnattributed && (
+  // A step for the person (#1695) is shown in its own chat and refused without it, so it waits for
+  // the page's proof like session_finish: ChatGPT can hand one before that proof arrives (VM, 2026-11-07).
+  const stepForPerson = name === 'ask_user_to_run' || name === 'user_request_status';
+  const needsExactIdentity = name === 'session_finish' || stepForPerson || desktopContext || (!allowUnattributed && (
     name === 'exec' || name === 'update_plan' || (identitySensitive && swarmRunning())
   ));
   if (!context.caller.conversationId && needsExactIdentity && requestId) {
-    const wait = name === 'session_finish' || (workerStarting() && !desktopContext)
+    // A step for the person keeps the ordinary identity window, also while a worker starts (CodeRabbit on #2088).
+    const wait = name === 'session_finish' || (workerStarting() && !desktopContext && !stepForPerson)
       ? SPAWN_EVIDENCE_MS
       : desktopContext && allowUnattributed
       ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS
@@ -914,6 +956,10 @@ async function dispatchTracked(
     workerConnectionProfileRefusal(context.caller) ??
     // A turn being stopped to continue in a fresh one: nothing runs until the stop shows.
     (rotationFenced(context.caller.conversationId) ? ROTATION_FENCE_REFUSAL : null);
+  if (sessionOwner) {
+    const refusal = await sessionIdentityRefusal();
+    if (refusal) return failIdentity(refusal);
+  }
   let silentFinishAuthorized = false;
   // Two things about liveness, both before the agent is resolved so that the answer this
   // call gets is the state this call itself established.
@@ -959,7 +1005,7 @@ async function dispatchTracked(
   }
   const alive = supersededConversation || conversationPolicyRefusal ? null : noteAgentAlive(context.caller.conversationId);
   const callerSession = !supersededConversation && !conversationPolicyRefusal && context.caller.conversationId
-    ? await findSessionByConversation(context.caller.conversationId, { requireUnique: true }).catch(() => null)
+    ? await (sessionOwner ? getSession(sessionOwner.sessionId) : findSessionByConversation(context.caller.conversationId, { requireUnique: true })).catch(() => null)
     : null;
   const callerRequestOriginMax = callerSession && context.caller.conversationId
     ? await requestTurnOwnershipCutoff(callerSession.id, context.caller.conversationId).catch(() => null)
@@ -1056,12 +1102,17 @@ async function dispatchTracked(
   // Refuse and let the model retry once page evidence is healthy instead.
   // The arrival of this exact call acknowledges earlier injected input before the
   // handler reads the queue. New queued input is still offered only with its result.
+  if (sessionOwner) {
+    const refusal = await sessionIdentityRefusal();
+    if (refusal) return failIdentity(refusal);
+  }
   if (!nested && !workerConnectionProfileRefusal(context.caller)) await acknowledgeToolInput(context.caller.sessionId, context.caller.conversationId, requestId, startedAt)
     .catch(() => logWarn('Prior user input receipt could not be saved; its existing claim is preserved'));
   // Permission can change while the liveness/recovery bookkeeping above awaits disk or browser
   // evidence. A prior refusal is monotonic, while a new revoke must take effect before any
   // background result is acknowledged or the requested handler is entered.
-  let preAckPolicyRefusal = conversationPolicyRefusal;
+  let preAckPolicyRefusal = conflictingSessionOwner(requestId, context.transportKey)
+    ? 'Conflicting request and OpenAI session ownership; no local tool was run.' : conversationPolicyRefusal;
   if (!preAckPolicyRefusal && strictChatAllowlistEnabled()) {
     preAckPolicyRefusal = await conversationAccessRefusal(context.caller.conversationId);
   }
@@ -1084,13 +1135,15 @@ async function dispatchTracked(
     if (!admissionRefusal) clearUntrustedRefusalEpisode(context);
   }
   if (admissionRefusal === STRICT_CHAT_REFUSAL) await recordUntrustedRefusalNotice(context);
+  if (sessionOwner) admissionRefusal ??= await sessionIdentityRefusal();
   let handlerRan = false;
   markTiming('identity');
   const invokeHandler = (): Promise<ToolResult> => {
+    if (conflictingSessionOwner(requestId, context.transportKey)) return Promise.resolve(failIdentity('Conflicting request and OpenAI session ownership; no local tool was run.'));
     handlerRan = true;
     return run();
   };
-  const result = await runInCallContext(context, () =>
+  let result = await runInCallContext(context, () =>
       admissionRefusal
         ? Promise.resolve(fail(admissionRefusal))
         : compacting
@@ -1143,8 +1196,6 @@ async function dispatchTracked(
         : invokeHandler()
   );
   markTiming('handler');
-  // Nested exec children are counted under their own names, like direct calls.
-  noteToolCall(name, toolOutcome(result), Date.now() - callStartedAt);
   if (identityRefusals.has(result)) rememberIdentityRefusal(requestId, name);
   // Identity, once, from this call's own evidence — see callerConversation. `agents` has
   // already established its own inside the call and adopted it, and re-reading here would
@@ -1160,8 +1211,23 @@ async function dispatchTracked(
     ? await conversationAccessRefusal(context.caller.conversationId)
     : isChatBlocked(context.caller.conversationId) ? BLOCKED_CHAT_REFUSAL : null) ??
     workerConnectionProfileRefusal(context.caller);
-  const deliveryFenced = Boolean(conversationPolicyRefusal) || compacting || supersededConversation || Boolean(silentCeilingWorker) ||
-    Boolean(deliveryPolicyRefusal) ||
+  const currentProviderProof = context.caller.providerSessionAnchor ? requestCorrelation(requestId) : null;
+  const providerIdentityChanged = !!context.caller.providerSessionAnchor &&
+    (!currentProviderProof || currentProviderProof.conversationId !== context.caller.conversationId || currentProviderProof.sessionId !== context.caller.sessionId);
+  if (providerIdentityChanged) {
+    logWarn(`provider session delivery refused for request ${requestId}; caller proof changed while the operation ran`);
+    result = failIdentity('CALLER_IDENTITY_CHANGED: caller proof changed while this operation ran. Its result was withheld. ' +
+      'The operation may already have completed; do not repeat it to repair attribution.');
+    context.outcome = 'tool_internal_error';
+    context.evidence = emptyEvidence();
+    context.caller = { ...context.caller, conversationId: null, sessionId: null, runId: undefined };
+    context.agent = null;
+    rememberIdentityRefusal(requestId, name);
+  }
+  // Nested exec children are counted under their own names, like direct calls.
+  noteToolCall(name, toolOutcome(result), Date.now() - callStartedAt);
+  const deliveryFenced = providerIdentityChanged || Boolean(conversationPolicyRefusal) || compacting || supersededConversation || Boolean(silentCeilingWorker) ||
+    Boolean(deliveryPolicyRefusal) || conflictingSessionOwner(requestId, context.transportKey) ||
     compactingConversation(context.caller.conversationId) !== null || Boolean(context.caller.conversationId &&
       (await conversationAttachment(context.caller.conversationId, context.caller.sessionId ?? null)) === 'superseded');
   // Never erase an identity a handler proved more strongly (agents::callerNow). The old
@@ -1288,10 +1354,13 @@ async function dispatchTracked(
     requestId: context.caller.requestId,
     conversationId: context.caller.conversationId,
     sessionId: context.caller.sessionId ?? null,
+    attributionSnapshot: context.attributionSnapshot,
     attribution:
-      context.caller.conversationId && context.caller.conversationId === transportConversation
+      context.caller.conversationId && !requestCorrelation(requestId) &&
+      (context.caller.conversationId === transportConversation || sessionOwner?.conversationId === context.caller.conversationId)
         ? 'openai_session'
         : 'request_id',
+    ...(context.caller.providerSessionAnchor ? { providerSessionAnchor: context.caller.providerSessionAnchor } : {}),
     endsActivity: isFinish && !result.isError
   });
   // Exact request-id or OpenAI-session identity needs no browser wait, so make its durable

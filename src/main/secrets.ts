@@ -96,6 +96,7 @@ export type SecretKey =
   | 'openRouterApiKey'
   | 'customProviderApiKey'
   | 'ntfyToken'
+  | 'telegramBotToken'
   | 'cloudflareTunnelToken'
   | 'mcpCorePathToken'
   | 'mcpDesktopPathToken'

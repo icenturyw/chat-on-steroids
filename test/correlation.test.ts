@@ -13,6 +13,9 @@ import {
 import {
   observeRequestCorrelation,
   observeRequestCorrelations,
+  observeOpenAiSessionCorrelations,
+  openAiSessionCorrelation,
+  commitRequestCorrelations,
   requestCorrelation,
   awaitRequestCorrelation,
   restoreRequestCorrelations,
@@ -22,6 +25,28 @@ import {
 describe('request correlation ownership', () => {
   beforeEach(() => resetCorrelationRegistryForTests());
   afterEach(() => vi.useRealTimers());
+
+  it('durably binds hashed OpenAI sessions independently of turn request IDs and preserves the first epoch', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'clf-session-alias-'));
+    const key = `oai-${'a'.repeat(40)}`;
+    const owner = { key, conversationId: 'conv-native', sessionId: 'session-native', messageId: 'native-message', observedAt: 1 };
+    try {
+      resetDurableForTests(); initDurableStore(dir);
+      expect(observeOpenAiSessionCorrelations([owner])).toEqual(['stored']);
+      expect(observeOpenAiSessionCorrelations([{ ...owner, sessionId: 'session-new-epoch', observedAt: 2 }])).toEqual(['same']);
+      expect(observeOpenAiSessionCorrelations([{ ...owner, conversationId: 'conv-other' }])).toEqual(['refused']);
+      expect(requestCorrelation(key)).toBeNull();
+      await commitRequestCorrelations();
+      resetCorrelationRegistryForTests();
+      await restoreRequestCorrelations();
+      expect(openAiSessionCorrelation(key)).toMatchObject({ conversationId: 'conv-native', sessionId: 'session-native' });
+      expect(requestCorrelation(key)).toBeNull();
+      expect(observeOpenAiSessionCorrelations([{ ...owner, key: 'raw-upstream-session' }])).toEqual(['refused']);
+    } finally {
+      resetCorrelationRegistryForTests(); resetDurableForTests();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
   it('spends grace once per request while accepting late exact evidence', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -483,7 +508,7 @@ describe('request correlation ownership', () => {
       // The migration scan publishes its result as the committed ledger before returning, so
       // the next launch starts from it instead of scanning the same history again.
       const migrated = await readDurable<{ version: number; complete?: boolean; entries: Array<{ requestId: string }> }>('request-correlations');
-      expect(migrated?.version).toBe(6);
+      expect(migrated?.version).toBe(7);
       expect(migrated?.complete).toBe(true);
       expect(migrated?.entries.map((entry) => entry.requestId).sort()).toEqual(['wfr_new_history', 'wfr_old_snapshot']);
     } finally {

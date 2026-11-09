@@ -36,8 +36,11 @@ it('groups explicit generation identities and rejects unknown versions and ambig
   }
 });
 
-it('prices both 5.6 lanes as Sol and leaves GPT-6 unpriced until an official rate is established', () => {
+it('prices the 5.6 aliases and uses the chosen Sol comparison for GPT-6 without aliasing its identity', () => {
   for (const model of ['gpt-5-6-instant', 'gpt-5-6-thinking']) expect(usageRate(usageModel(model), DEFAULT_USAGE_FORMULA), model).toBe(0.4);
-  // ChatGPT's GPT-6 lanes have no verified API identity (docs/usage-model-attribution.md); no rate is invented.
-  for (const model of ['gpt-6', 'gpt-6-thinking']) expect(usageRate(usageModel(model), DEFAULT_USAGE_FORMULA), model).toBeUndefined();
+  // A comparison price is independent of the unverified API identity.
+  for (const model of ['gpt-6', 'gpt-6-thinking']) {
+    expect(usageModel(model)).toBe(model);
+    expect(usageRate(model, DEFAULT_USAGE_FORMULA)).toBe(0.2);
+  }
 });

@@ -13,7 +13,8 @@ app.whenReady().then(async () => {
   const fixture = `
     localStorage.setItem('cos.usage.weekStart', '6');
     localStorage.setItem('cos.ui.language', 'en');
-    const model = {model:'gpt-5.6-sol',reasoningEffort:'high',assumed:false,tokens:1000000};
+    localStorage.setItem('usage-formula-v1', JSON.stringify({divisor:2,multiplier:1.2,rates:{},unrecordedRate:0.2}));
+    const model = {model:'unknown',reasoningEffort:null,assumed:true,tokens:1000000};
     const data = {contextTokenCap:400000, tokens:10000000,
       days:Array.from({length:10},(_,i)=>({date:'2026-09-'+String(12+i).padStart(2,'0'),tokens:1000000,models:[model]})),
       models:[{...model,tokens:10000000}], sessions:3,
@@ -49,6 +50,10 @@ app.whenReady().then(async () => {
     await win.loadURL(server.resolvedUrls.local[0] + 'fixture.html');
     for (let i = 0; i < 100 && !await js('!!window.fixtureReady'); i++) await new Promise(resolve => setTimeout(resolve, 25));
     assert.equal(await js('!!window.fixtureReady'), true, 'Fixture loads the production Usage module');
+    assert.equal(await js(`document.querySelector('#usageTotalCost strong').textContent`), '≈ $2.40', 'Unrecorded history uses the explicit $0.20/M comparison and default multiplier');
+    assert.equal(await js(`document.querySelector('[data-usage-unrecorded-rate]').value`), '0.2');
+    assert.match(await js(`document.getElementById('usageCost').textContent`), /Unrecorded models use your comparison rate of 0.2/, 'The comparison assumption is visible');
+    assert.match(await js(`document.querySelector('.usage-days-model').textContent`), /Model not recorded · effort unknown/, 'Historical identity remains unknown');
     assert.deepEqual(await js(`[document.getElementById('usageMessages56').textContent,document.getElementById('usageMessages6').textContent]`), ['35', '16']);
     assert.equal(await js(`document.getElementById('usageSummary').previousElementSibling.className`), 'settings-page-head', 'Usage opens directly with the summary');
     assert.equal(await js(`document.querySelector('.usage-panel').lastElementChild.contains(document.getElementById('usageMessageCounts'))`), true, 'Message counts belong to the bottom section');

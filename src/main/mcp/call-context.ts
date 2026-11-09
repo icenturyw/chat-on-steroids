@@ -13,7 +13,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { AssetRef, FileChange, RunningToolActivity, ToolOutcome } from '../../shared/session.js';
+import type { AssetRef, FileChange, ReasoningEffort, RunningToolActivity, ToolOutcome } from '../../shared/session.js';
 import type { OutputPublication, ProcessCompletion } from '../codex/unified-exec.js';
 
 export interface CallEvidence {
@@ -44,6 +44,8 @@ export interface CallEvidence {
  * recorder writes down on purpose.
  */
 export interface CallCaller {
+  /** Native request anchoring a host conversation-metadata proof, when used. */
+  providerSessionAnchor?: string;
   transportKey: string | null;
   /**
    * Local Setup profile that owns the MCP endpoint generation which accepted this call.
@@ -78,6 +80,8 @@ export interface CallCaller {
 export interface CallContext {
   /** Presentation witness captured at admission; never consumed by caller/permission routing. */
   recordingContext?: import('../session/recorder.js').RecordingContext | null;
+  /** Exact native turn/model proof frozen before an alias-attributed call executes. */
+  attributionSnapshot?: ToolCallSnapshot;
   /** Result publication belongs to the transport, not to the generation-wide request ID. */
   publication?: OutputPublication;
   /** Wall-clock start of this MCP request, shared by identity-sensitive handlers. */
@@ -111,6 +115,14 @@ export interface CallContext {
    * still running and reports it on its own tick, which is usually after the answer.
    */
   bindOnAttribution?: string;
+}
+
+export interface ToolCallSnapshot {
+  conversationId: string;
+  sessionId: string;
+  turnId: string | null;
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
 }
 
 const storage = new AsyncLocalStorage<CallContext>();
@@ -192,6 +204,13 @@ function exactOwner(call: CallContext): string | null {
 export function runningToolProgress(conversationId: string): { count: number; since: number } | null {
   const owned = [...running].filter(call => exactOwner(call) === conversationId);
   return owned.length ? { count: owned.length, since: Math.min(...owned.map(call => call.startedAt)) } : null;
+}
+
+/** The chats with a running call, by exact ownership only (#1694 counts them as working). */
+export function runningToolConversations(): Set<string> {
+  const owners = new Set<string>();
+  for (const call of running) { const owner = exactOwner(call); if (owner) owners.add(owner); }
+  return owners;
 }
 
 /** What this chat's calls are doing right now, oldest first. The same exact ownership. */

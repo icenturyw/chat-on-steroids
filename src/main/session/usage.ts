@@ -85,7 +85,7 @@ async function computeOverview(signal?: AbortSignal): Promise<UsageOverview> {
   const messages = new Map<string, VerifiedMessage | null>();
   for (const session of sessions) {
     signal?.throwIfAborted();
-    const revision = `${contextTokenCap}:${timezone}:${session.updatedAt}:${session.events}:${session.estimatedTokens}`;
+    const revision = `${contextTokenCap}:${timezone}:${session.historySeq}:${session.updatedAt}:${session.events}:${session.estimatedTokens}`;
     let cached = dayCache.get(session.id);
     if (cached?.revision !== revision) {
       // Startup and the Usage page share this one flight. Read only one changed

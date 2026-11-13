@@ -290,6 +290,230 @@ it('saves, reads, pauses and removes a chat\'s schedule, and refuses one that ca
   expect(await call('schedules:get', { sessionId: session.id })).toEqual({ ok: true, data: null });
 });
 
+// CodeRabbit on #2063: a failing schedule handler returned a generic message and left nothing in the log.
+it('logs which schedule operation failed and a safe reason, never the message or a path', async () => {
+  const logger = await import('../src/main/logger.js');
+  const warn = vi.spyOn(logger, 'logWarn');
+  try {
+    const call = (name: string, payload: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
+    // An unexpected (non-listed) failure: the renderer gets the generic text, the log gets the channel and a code.
+    const failure = Object.assign(new Error('EACCES: permission denied, open /Users/someone/secret/schedules.json'), { code: 'EACCES' });
+    const sessions = await import('../src/main/session/store.js');
+    const spy = vi.spyOn(sessions, 'getSessionOrNullIfMissing').mockRejectedValueOnce(failure);
+    const reply = await call('schedules:save', { sessionId: 'any-session-0001', text: 'x', repeat: { kind: 'daily', at: '09:00' }, until: null });
+    spy.mockRestore();
+    expect(reply).toEqual({ ok: false, error: 'The schedule operation failed. Check the local app logs for details.' });
+    const lines = warn.mock.calls.map(args => String(args[0]));
+    expect(lines.some(line => line.startsWith('schedules:save failed') && line.includes('EACCES'))).toBe(true);
+    expect(lines.join('\n')).not.toContain('/Users/someone');
+    expect(lines.join('\n')).not.toContain('permission denied');
+  } finally { warn.mockRestore(); }
+});
+
+it('logs the two storage-read failures the renderer is shown verbatim, and stays silent on refusals the person can fix', async () => {
+  const logger = await import('../src/main/logger.js');
+  const warn = vi.spyOn(logger, 'logWarn');
+  try {
+    const call = (name: string, payload: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
+    const sessions = await import('../src/main/session/store.js');
+    const payload = { sessionId: 'any-session-0001', text: 'x', repeat: { kind: 'daily', at: '09:00' }, until: null };
+    for (const message of ['The session exists but its metadata could not be read.', 'Could not read scheduled-runs state']) {
+      warn.mockClear();
+      const spy = vi.spyOn(sessions, 'getSessionOrNullIfMissing').mockRejectedValueOnce(new Error(message));
+      const reply = await call('schedules:save', payload);
+      spy.mockRestore();
+      // The person still sees the fixed text; the log now says which operation hit it.
+      expect(reply).toEqual({ ok: false, error: message });
+      const lines = warn.mock.calls.map(args => String(args[0]));
+      expect(lines).toContain(`schedules:save failed (${message})`);
+    }
+    // A refusal the person can fix is not a failure: no log line.
+    warn.mockClear();
+    const refused = vi.spyOn(sessions, 'getSessionOrNullIfMissing').mockRejectedValueOnce(new Error('This chat no longer exists.'));
+    expect(await call('schedules:save', payload)).toEqual({ ok: false, error: 'This chat no longer exists.' });
+    refused.mockRestore();
+    expect(warn.mock.calls.map(args => String(args[0])).filter(line => line.startsWith('schedules:'))).toEqual([]);
+  } finally { warn.mockRestore(); }
+});
+
+it('lists schedules with chat titles and Run now uses the ordinary outbox without changing recurrence', async () => {
+  const input = await import('../src/main/session/input.js');
+  const original = await input.listInputs();
+  await writeDurableNow('session-input', []); input.resetInputForTests();
+  const session = await createSession({ conversationId: 'ipc-schedule-list-chat', title: 'Nightly review' });
+  const call = (name: string, payload?: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
+  try {
+    const saved = await call('schedules:save', { sessionId: session.id, text: 'Review queue', repeat: { kind: 'hours', every: 6 }, until: null });
+    const listed = await call('schedules:list');
+    expect(listed).toMatchObject({ ok: true });
+    expect(listed.data).toContainEqual(expect.objectContaining({
+      id: saved.data.id,
+      sessionId: session.id,
+      sessionTitle: 'Nightly review',
+      text: 'Review queue',
+      nextRunAt: expect.any(Number)
+    }));
+
+    const before = await call('schedules:get', { sessionId: session.id });
+    expect(await call('schedules:runNow', { sessionId: session.id })).toEqual({ ok: true, data: true });
+    const rows = (await input.listInputs()).filter(row => row.sessionId === session.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      text: 'Review queue',
+      mode: 'auto',
+      conversationId: 'ipc-schedule-list-chat',
+      scheduled: { scheduleId: saved.data.id, late: false }
+    });
+    const after = await call('schedules:get', { sessionId: session.id });
+    expect(after.data).toMatchObject({ lastDueAt: before.data.lastDueAt, createdAt: before.data.createdAt });
+    expect(after.data.lastInputId).toBe(rows[0]!.id);
+  } finally {
+    await call('schedules:delete', { sessionId: session.id });
+    await writeDurableNow('session-input', original); input.resetInputForTests();
+  }
+});
+
+it('refuses to schedule an unbound local chat instead of silently losing every due occurrence', async () => {
+  const session = await createSession({ title: 'No ChatGPT conversation yet', conversationId: null });
+  const call = (name: string, payload?: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
+  expect(await call('schedules:save', {
+    sessionId: session.id, text: 'Do not silently skip',
+    repeat: { kind: 'daily', at: '09:00' }, until: null
+  })).toEqual({ ok: false, error: 'This chat is not connected to a ChatGPT conversation yet.' });
+  expect(await call('schedules:get', { sessionId: session.id })).toEqual({ ok: true, data: null });
+  expect(await call('schedules:runNow', { sessionId: session.id }))
+    .toEqual({ ok: false, error: 'This chat is not connected to a ChatGPT conversation yet.' });
+});
+
+it('does not expose a local filesystem path to the Scheduled page when Run now persistence fails', async () => {
+  const input = await import('../src/main/session/input.js');
+  const original = await input.listInputs();
+  await writeDurableNow('session-input', []); input.resetInputForTests();
+  const session = await createSession({ conversationId: 'ipc-schedule-private-path', title: 'Private path check' });
+  const call = (name: string, payload?: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
+  try {
+    await call('schedules:save', { sessionId: session.id, text: 'Check the queue', repeat: { kind: 'hours', every: 1 }, until: null });
+    const privatePath = path.join(dir, 'state', 'scheduled-runs.json');
+    const failure = Object.assign(new Error(`rename '${privatePath}.tmp' -> '${privatePath}'`), { code: 'EIO' });
+    const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(failure);
+    const result = await call('schedules:runNow', { sessionId: session.id });
+    rename.mockRestore();
+
+    expect(result).toEqual({ ok: false, error: 'The schedule operation failed. Check the local app logs for details.' });
+    expect(JSON.stringify(result)).not.toContain(dir);
+    expect((await input.listInputs()).filter(row => row.sessionId === session.id)).toHaveLength(0);
+    expect(await call('schedules:get', { sessionId: session.id })).toMatchObject({ ok: true, data: { text: 'Check the queue' } });
+  } finally {
+    await call('schedules:delete', { sessionId: session.id });
+    await writeDurableNow('session-input', original); input.resetInputForTests();
+  }
+});
+
+it('keeps the translated scheduled-state read error at the IPC boundary without exposing its path', async () => {
+  const call = (name: string, payload?: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
+  const privatePath = path.join(dir, 'state', 'scheduled-runs.json');
+  const failure = Object.assign(new Error(`read '${privatePath}'`), { code: 'EIO' });
+  const read = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(failure);
+  const result = await call('schedules:get', { sessionId: 'scheduled-read-error' });
+  read.mockRestore();
+
+  expect(result).toEqual({ ok: false, error: 'Could not read scheduled-runs state' });
+  expect(JSON.stringify(result)).not.toContain(dir);
+});
+
+it('reports a newer schedule store as incompatible instead of claiming there are no schedules', async () => {
+  const call = (name: string, payload?: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
+  const original = await readDurable('scheduled-runs');
+  const future = { version: 2, schedules: [{ id: 'a future schedule' }] };
+  try {
+    await writeDurableNow('scheduled-runs', future);
+    const result = await call('schedules:list');
+    expect(result).toEqual({
+      ok: false,
+      error: 'These schedules were saved by a newer version of Chat On Steroids. Update the app to change them.'
+    });
+    expect(await call('schedules:get', { sessionId: 'future-session-id' })).toEqual(result);
+    expect(await readDurable('scheduled-runs')).toEqual(future);
+  } finally {
+    await writeDurableNow('scheduled-runs', original);
+  }
+});
+
+it.each([
+  ['malformed JSON', '{"version":1,"schedules":'],
+  ['invalid schedule envelope', '{"version":1,"schedules":"not-an-array"}'],
+  ['invalid individual schedule', '{"version":1,"schedules":[{}]}']
+])('refuses to replace %s when listing and saving schedules', async (_kind, damaged) => {
+  const call = (name: string, payload?: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
+  const session = await createSession({ conversationId: 'ipc-corrupt-schedule-store', title: 'Keep schedules safe' });
+  const original = await readDurable('scheduled-runs');
+  const file = path.join(dir, 'state', 'scheduled-runs.json');
+  try {
+    await fs.writeFile(file, damaged);
+    const listing = await call('schedules:list');
+    expect(listing).toEqual({ ok: false, error: 'Could not read scheduled-runs state' });
+    const saving = await call('schedules:save', {
+      sessionId: session.id, text: 'Never replace unreadable schedules',
+      repeat: { kind: 'daily', at: '09:00' }, until: null
+    });
+    expect(saving).toEqual({ ok: false, error: 'Could not read scheduled-runs state' });
+    expect(await fs.readFile(file, 'utf8')).toBe(damaged);
+  } finally {
+    await writeDurableNow('scheduled-runs', original);
+  }
+});
+
+it('keeps the translated manual-intent mismatch error at the IPC boundary', async () => {
+  const input = await import('../src/main/session/input.js');
+  const original = await input.listInputs();
+  await writeDurableNow('session-input', []); input.resetInputForTests();
+  const session = await createSession({ conversationId: 'ipc-schedule-intent-mismatch', title: 'Intent mismatch' });
+  const call = (name: string, payload?: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
+  try {
+    const saved = await call('schedules:save', { sessionId: session.id, text: 'Check the queue', repeat: { kind: 'hours', every: 1 }, until: null });
+    const intentId = '99999999-9999-4999-8999-999999999999';
+    const otherScheduleId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const dueAt = Date.now();
+    await input.enqueueInput({ id: intentId, sessionId: session.id, text: 'Other scheduled message', mode: 'auto',
+      dueAt, model: null, reasoningEffort: null,
+      scheduled: { scheduleId: otherScheduleId, dueAt, late: false } });
+    await writeDurableNow('scheduled-runs', { version: 1, schedules: [{ ...saved.data,
+      manualRunIntent: { id: intentId, dueAt, text: saved.data.text } }] });
+
+    const result = await call('schedules:runNow', { sessionId: session.id });
+    expect(result).toEqual({ ok: false, error: 'The saved manual run id belongs to a different scheduled message.' });
+    expect((await input.listInputs()).filter(row => row.sessionId === session.id)).toHaveLength(1);
+  } finally {
+    await call('schedules:delete', { sessionId: session.id });
+    await writeDurableNow('session-input', original); input.resetInputForTests();
+  }
+});
+
+it('keeps a schedule when its chat directory exists but its metadata cannot be read', async () => {
+  const session = await createSession({ conversationId: 'ipc-schedule-damaged-meta', title: 'Damaged metadata' });
+  const call = (name: string, payload?: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
+  await call('schedules:save', { sessionId: session.id, text: 'Preserve this schedule', repeat: { kind: 'daily', at: '09:00' }, until: null });
+  const folder = path.join(dir, 'sessions', session.id);
+  await fs.writeFile(path.join(folder, 'meta.json'), '{"id":"damaged');
+  await fs.rm(path.join(folder, 'meta.backup.json'), { force: true });
+  resetSessionStoreForTests();
+
+  try {
+    const listed = await call('schedules:list');
+    expect(listed).toMatchObject({ ok: true, data: [] });
+    expect(await call('schedules:runNow', { sessionId: session.id })).toMatchObject({
+      ok: false, error: 'The session exists but its metadata could not be read.'
+    });
+    expect(await call('schedules:get', { sessionId: session.id })).toMatchObject({
+      ok: true, data: { sessionId: session.id, text: 'Preserve this schedule' }
+    });
+  } finally {
+    await call('schedules:delete', { sessionId: session.id });
+    await fs.rm(folder, { recursive: true, force: true });
+    resetSessionStoreForTests();
+  }
+});
+
 it('answers a turn\'s changed files and refuses a malformed request (#1827)', async () => {
   const session = await createSession({ conversationId: 'ipc-turn-changes', title: 'Changes' });
   const call = (name: string, payload: unknown) => handlers.get(name)!(null, payload) as Promise<any>;
@@ -3452,4 +3676,139 @@ it('tells a person\'s message from the app\'s own', () => {
     { purpose: 'rotation' }, { finishOwner: 'f' }, { mode: 'finish', authoredSource: 'none' }, { authoredSource: 'none' }]) expect(personsMessage({ ...base, ...own } as never)).toBe(false);
   // A message the person wrote and queued for the finish is still theirs (CodeRabbit on #1981).
   expect(personsMessage({ ...base, mode: 'finish', authoredSource: 'text' } as never)).toBe(true);
+});
+
+describe('removing a new chat before its first Send is confirmed', () => {
+  it.each(['queued', 'claimed', 'authorized'] as const)(
+    'does not restore the removed opening or offer it to a browser after restart (%s)',
+    async state => {
+      const outbox = await import('../src/main/session/input.js');
+      const { randomUUID } = await import('node:crypto');
+      const id = randomUUID();
+      const args = { id, sessionId: null, text: 'Synthetic first message', mode: 'auto' as const,
+        dueAt: Date.now(), model: null, reasoningEffort: null };
+      await writeDurableNow('session-input', []);
+      outbox.resetInputForTests();
+      try {
+        const row = await outbox.enqueueInput(args);
+        expect(row).toMatchObject({ id, opening: true, state: 'queued', sessionId: id });
+        expect(await getSession(id)).not.toBeNull();
+        expect(await outbox.pendingBrowserInputs()).toContainEqual({ id, conversationId: null });
+        if (state !== 'queued') expect(await outbox.claimBrowserInput(id, 'test-page', null, true)).not.toBeNull();
+        if (state === 'authorized') expect(await outbox.authorizeBrowserInput(id, 'test-page', null)).toBe(true);
+        const other = await outbox.enqueueInput({ ...args, id: randomUUID(), text: 'Another queued opening' });
+
+        expect(await handlers.get('sessions:delete')!(null, { id })).toMatchObject({ ok: true });
+        expect(await getSession(id)).toBeNull();
+        await flushDurable();
+        outbox.resetInputForTests();
+        resetSessionStoreForTests();
+
+        expect((await outbox.pendingBrowserInputs()).map(row => row.id)).toEqual([other.id]);
+        expect(await getSession(id)).toBeNull();
+        const repeatedAdmission = await outbox.enqueueInput(args);
+        expect(repeatedAdmission.state).toBe('cancelled');
+        expect(outbox.deliveryProof(repeatedAdmission)).toBe(state === 'authorized' ? 'unconfirmed' : 'not_sent');
+        expect(await outbox.claimBrowserInput(id, 'test-page', null, true)).toBeNull();
+        expect(await outbox.authorizeBrowserInput(id, 'test-page', null)).toBe(false);
+        expect(await outbox.acknowledgeBrowserInput(id, 'test-page', randomUUID(), randomUUID())).toBe(false);
+        expect(await getSession(id)).toBeNull();
+      } finally {
+        await writeDurableNow('session-input', []);
+        outbox.resetInputForTests();
+      }
+    });
+
+  it('keeps the reservation and queued opening when the outbox cannot save its removal', async () => {
+    const outbox = await import('../src/main/session/input.js');
+    const { randomUUID } = await import('node:crypto');
+    const id = randomUUID();
+    await writeDurableNow('session-input', []);
+    outbox.resetInputForTests();
+    const rename = fs.rename.bind(fs);
+    try {
+      await outbox.enqueueInput({ id, sessionId: null, text: 'Synthetic first message', mode: 'auto',
+        dueAt: Date.now(), model: null, reasoningEffort: null });
+      const refuseOutbox = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (to === path.join(dir, 'state', 'session-input.json')) throw Object.assign(new Error('Disk is full'), { code: 'ENOSPC' });
+        return rename(from, to);
+      });
+      try {
+        expect(await handlers.get('sessions:delete')!(null, { id })).toMatchObject({ ok: false });
+        expect(await getSession(id)).not.toBeNull();
+        expect((await outbox.pendingBrowserInputs()).map(row => row.id)).toEqual([id]);
+      } finally {
+        refuseOutbox.mockRestore();
+      }
+    } finally {
+      await writeDurableNow('session-input', []);
+      outbox.resetInputForTests();
+    }
+  });
+
+  it('refuses to delete a queued opening with damaged session metadata', async () => {
+    const outbox = await import('../src/main/session/input.js');
+    const { randomUUID } = await import('node:crypto');
+    const id = randomUUID();
+    await writeDurableNow('session-input', []);
+    outbox.resetInputForTests();
+    try {
+      await outbox.enqueueInput({ id, sessionId: null, text: 'Synthetic first message', mode: 'auto',
+        dueAt: Date.now(), model: null, reasoningEffort: null });
+      const meta = path.join(dir, 'sessions', id, 'meta.json');
+      await fs.writeFile(meta, '{damaged');
+      await fs.rm(path.join(dir, 'sessions', id, 'meta.backup.json'), { force: true });
+      resetSessionStoreForTests();
+      expect(await getSession(id)).toBeNull();
+
+      expect(await handlers.get('sessions:delete')!(null, { id })).toMatchObject({
+        ok: false, error: 'The session exists but its metadata could not be read.'
+      });
+      expect(await fs.readFile(meta, 'utf8')).toBe('{damaged');
+      expect(await readDurable('session-input')).toMatchObject([{ id, state: 'queued' }]);
+    } finally {
+      await writeDurableNow('session-input', []);
+      outbox.resetInputForTests();
+    }
+  });
+
+  it('refuses a retry between opening retirement and history removal', async () => {
+    const outbox = await import('../src/main/session/input.js');
+    const { randomUUID } = await import('node:crypto');
+    const id = randomUUID(), retryId = randomUUID();
+    const args = { id, sessionId: null, text: 'Synthetic first message', mode: 'auto' as const,
+      dueAt: Date.now(), model: null, reasoningEffort: null };
+    await writeDurableNow('session-input', []);
+    outbox.resetInputForTests();
+    try {
+      await outbox.enqueueInput(args);
+      const gate = faultGate();
+      const rm = fs.rm.bind(fs);
+      const holdRemoval = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+        if (target === path.join(dir, 'sessions', id)) await gate.hold();
+        return rm(target, options);
+      });
+      const removing = handlers.get('sessions:delete')!(null, { id });
+      try {
+        await gate.entered;
+        expect(await readDurable('session-input')).toMatchObject([{ id, state: 'cancelled' }]);
+        await expect(outbox.enqueueInput({ ...args, id: retryId, sessionId: id })).rejects.toThrow('This session is already being deleted');
+        const { getLog } = await import('../src/main/logger.js');
+        expect(getLog().filter(entry => entry.message === `session ${id}: refused enqueue input because local deletion is in progress`)).toHaveLength(1);
+      } finally {
+        gate.release();
+        await removing;
+        holdRemoval.mockRestore();
+      }
+      expect(await removing).toMatchObject({ ok: true });
+      await flushDurable();
+      outbox.resetInputForTests();
+      resetSessionStoreForTests();
+      expect(await outbox.pendingBrowserInputs()).toEqual([]);
+      expect(await getSession(id)).toBeNull();
+    } finally {
+      await writeDurableNow('session-input', []);
+      outbox.resetInputForTests();
+    }
+  });
 });

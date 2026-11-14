@@ -4124,5 +4124,13 @@
   "Comparison rate for unrecorded models": "Taxa de comparação para modelos não registrados",
   "USD / 1M estimated tokens · comparison only; leave blank to exclude.": "USD / 1 milhão de tokens estimados · apenas comparação; deixe em branco para excluir.",
   "Unrecorded models use your comparison rate of {0} USD per million tokens.": "Modelos não registrados usam sua taxa de comparação de {0} USD por milhão de tokens.",
-  "USD / 1M cached input · comparison baseline: {0}": "USD / 1 milhão de tokens de entrada em cache · referência de comparação: {0}"
+  "USD / 1M cached input · comparison baseline: {0}": "USD / 1 milhão de tokens de entrada em cache · referência de comparação: {0}",
+  "Compact & Resume in Projects, Goal chats that recover, and safer saves over SSH.": "Compactar e retomar em Projetos, chats Goal que se recuperam e salvamentos mais seguros por SSH.",
+  "It works in a Project that already holds chats started through the app.": "Funciona em um Projeto que já tem chats iniciados pelo app.",
+  "Goal chats keep going": "Chats Goal continuam",
+  "A Goal chat no longer stops for good after a Continue that failed.": "Um chat Goal não fica mais parado para sempre depois de um Continuar que falhou.",
+  "Safer saves over SSH": "Salvamentos mais seguros por SSH",
+  "If a save fails, your original file stays as it was.": "Se um salvamento falhar, seu arquivo original continua como estava.",
+  "Write mid-answer in any language": "Escreva no meio da resposta em qualquer idioma",
+  "A message sent while ChatGPT is answering now goes out on pages in every language.": "Uma mensagem enviada enquanto o ChatGPT responde agora é enviada em páginas de qualquer idioma."
 }

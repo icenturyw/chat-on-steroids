@@ -4208,5 +4208,13 @@
   "Comparison rate for unrecorded models": "Ставка сравнения для незаписанных моделей",
   "USD / 1M estimated tokens · comparison only; leave blank to exclude.": "USD / 1 млн оценочных токенов · только сравнение; оставьте пустым для исключения.",
   "Unrecorded models use your comparison rate of {0} USD per million tokens.": "Для незаписанных моделей используется ваша ставка сравнения: {0} USD за миллион токенов.",
-  "USD / 1M cached input · comparison baseline: {0}": "USD / 1 млн токенов кэшированного ввода · база для сравнения: {0}"
+  "USD / 1M cached input · comparison baseline: {0}": "USD / 1 млн токенов кэшированного ввода · база для сравнения: {0}",
+  "Compact & Resume in Projects, Goal chats that recover, and safer saves over SSH.": "«Сжать и продолжить» в проектах, чаты Цели, которые восстанавливаются, и более безопасное сохранение по SSH.",
+  "It works in a Project that already holds chats started through the app.": "Работает в проекте, где уже есть чаты, начатые через приложение.",
+  "Goal chats keep going": "Чаты Цели продолжают работу",
+  "A Goal chat no longer stops for good after a Continue that failed.": "Чат Цели больше не застревает навсегда после неудачного «Продолжить».",
+  "Safer saves over SSH": "Безопаснее сохранять по SSH",
+  "If a save fails, your original file stays as it was.": "Если сохранение не удалось, исходный файл остаётся как был.",
+  "Write mid-answer in any language": "Сообщения посреди ответа на любом языке",
+  "A message sent while ChatGPT is answering now goes out on pages in every language.": "Сообщение, отправленное во время ответа ChatGPT, теперь уходит на страницах на любом языке."
 }

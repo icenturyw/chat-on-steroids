@@ -5036,13 +5036,15 @@ after the mutation; a continuing `session:changed` stream must not keep its cont
 The Refresh button remains enabled and keyboard-focusable during reads and exposes the read state
 through `aria-busy`; only an active mutation disables it. A successful background read clears a
 load error, never an action error.
-`session:changed` carries a `SessionChange`: the recorder coalesces the exact local ids it
-wrote in one 400 ms burst (`sessionIds`; input-history offered → confirmed revisions publish
-their owner there too), and a mutation without enumerable owners, such as image-storage
-cleanup, sends `allTranscripts`. A payload-less push refreshes only catalog/controls. The
-scheduled refresh rereads the selected transcript only when it is named, all transcripts are
-invalidated, or its refreshed summary's `updatedAt`/`events` differ from those its last live-tail
-read was requested against; manual/visible refreshes still reread. Losing the selected row from the catalog clears its transcript.
+`session:changed` carries a `SessionChange`. The recorder publishes the exact local ids it
+wrote in `sessionIds`, including input-history offered → confirmed revisions, with a 180 ms
+cooldown after each publication. A mutation without enumerable owners, such as image-storage
+cleanup, sends `allTranscripts`. A push naming the selected chat can refresh its live tail
+at a 100 ms cadence. The catalog refresh coalesces pushes for 400 ms and can wait for a matching
+detail read. A change in selection generation during that wait hands transcript refresh to the
+new selection. Catalog catch-up rereads the transcript when an invalidation remains outstanding
+or the refreshed summary's `updatedAt`/`events` differ from its live-tail stamp. Manual/visible
+refreshes still reread. Losing the selected row from the catalog clears its transcript.
 
 Setup's Access step (after Folder) offers Full access, Files and terminal, and Read only, and
 under them, folded, the Workspace permission surface itself: `placePermissions` moves that one

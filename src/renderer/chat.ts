@@ -1815,8 +1815,10 @@ async function readSessions(detail: 'reread' | 'changed' = 'reread'): Promise<vo
   if (selectedId && (changed.all || changed.ids.has(selectedId))) void reviewPanel?.refreshChatEdits();
   selectedTabFollow?.observe(row);
   if (detail === 'changed' && selectedId !== null && activeDetailInFlight?.sessionId === selectedId) {
+    const selection = selectionGeneration;
     await activeDetailInFlight.promise;
-    if (generation !== sessionsLoadGeneration || (detail === 'changed' && !visible)) return;
+    // An older refresh must not supersede the detail read started by a later selection of the same chat.
+    if (generation !== sessionsLoadGeneration || selection !== selectionGeneration || !visible) return;
   }
   const latestRow = selectedId === null ? undefined : sessions.find(entry => entry.id === selectedId);
   const targetChanged = changed.all || (selectedId !== null && changed.ids.has(selectedId));

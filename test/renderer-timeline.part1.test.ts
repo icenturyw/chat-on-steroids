@@ -568,10 +568,13 @@ it('keeps the prior transcript inert until the selected detail arrives and fence
   const detail = (sum: SessionSummary, rows: SessionEvent[]) => ({ ok: true, data: { summary: sum, events: rows, total: rows.length,
     nextFrom: rows.reduce((cursor, event) => Math.max(cursor, event.seq + 1), 0) } });
 
-  // Begin an A refresh, then change ownership twice. A stale response cannot become current
-  // merely because the selected id later returns to A.
+  // Let the catalog refresh join A's pending detail before changing ownership twice.
+  const catalogReads = vi.spyOn(api, 'listSessions');
   app.notifySession();
-  await waitFor(() => expect(details.map(entry => entry.id)).toEqual([first.id]));
+  await waitFor(() => {
+    expect(catalogReads).toHaveBeenCalled();
+    expect(details.map(entry => entry.id)).toEqual([first.id]);
+  });
   (w.document.querySelector(`#sessionList [data-id="${second.id}"]`) as HTMLButtonElement).click();
   expect(w.document.getElementById('chatTitle')!.textContent).toBe('Session B');
   expect(timeline.textContent).toContain('A QUESTION');
@@ -605,6 +608,7 @@ it('keeps the prior transcript inert until the selected detail arrives and fence
   expect(timeline.textContent).toContain('A QUESTION');
   expect(timeline.hasAttribute('inert')).toBe(true);
   expect(w.document.getElementById('sessionControlStatus')!.textContent).toBe('');
+  expect(details.map(entry => entry.id)).toEqual([first.id, second.id, first.id]);
 
   const current: SessionEvent[] = [{ seq: 3, time: T0 + 3, source: 'extension', kind: 'assistant_message', messageId: 'a-current', message: text('CURRENT A ANSWER'), state: 'final', final: true }];
   details[2]!.reply(detail(first, current));

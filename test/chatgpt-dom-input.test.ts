@@ -693,9 +693,100 @@ describe('native Project entry readiness', () => {
     expect(failure).toHaveBeenCalledWith('transition-timeout:last=source-turns-remain');
   });
 
+  // CodeRabbit on #2190: the source chat and the Project home are two places ChatGPT can put a draft back into. Three
+  // clears spent in the source chat must not leave the Project home's restored brief without its own.
+  it('clears a brief restored in the Project home even after three clears were spent in the source chat', async () => {
+    const { resumeBootstrapText } = await import('../src/main/session/handoff.js');
+    const brief = resumeBootstrapText('# TASK — the original goal\n\nShip the mail service.', 'pTYR0VjLJ5Xtz2FHFqajqA');
+    const request = '[[CLF-HANDOFF:9cY6SN6A7R4hDbXp7mNVCg]]\n\nChat On Steroids is compacting this conversation. Write the handoff as one reply.';
+    document.execCommand = (command: string, _ui?: boolean, value?: string) => {
+      const selection = document.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!range) return false;
+      if (command === 'delete') { range.deleteContents(); return true; }
+      if (command !== 'insertHTML') return false;
+      range.deleteContents();
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      range.insertNode(template.content);
+      return true;
+    };
+    const put = (text: string) => box.replaceChildren(...text.split(/\n\n/).map(part => { const p = document.createElement('p'); p.textContent = part; return p; }));
+    box.textContent = '';
+    expect(api.insertPrompt(brief, true)).toBe(true);
+    box.textContent = '';
+    expect(api.insertPrompt(request, true)).toBe(true);
+    put(request);
+    const link = sourceLink();
+    // The Project link is not on the page yet, so the entry keeps waiting in the source chat while ChatGPT puts the
+    // request back twice after the first clear: three clears in all, the whole budget.
+    const parent = link.parentNode as Node;
+    link.remove();
+    setTimeout(() => parent.appendChild(link), 1_000);
+    let clicked = false, restores = 2;
+    const restore = setInterval(() => { if (!clicked && restores > 0 && box.textContent === '') { restores--; put(request); } }, 100);
+    link.addEventListener('click', event => {
+      event.preventDefault(); clicked = true;
+      dom.reconfigure({ url: projectUrl });
+      put(brief);
+    });
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(61_000);
+    clearInterval(restore);
+    const result = await entered;
+    expect(failure.mock.calls).toEqual([]);
+    expect(result).toBe(true);
+    expect(box.textContent).toBe('');
+  });
+
+  // 2026-11-14 (Windows VM, second Compact & Resume in one Project, 2.1.53): ChatGPT put the handoff request the app had
+  // just sent back into the source chat's composer as a draft. The entry waits for an empty source editor before its one
+  // click, so it gave up after 60 s ("source-not-ready", nothing sent). A composer holding only the handoff request this
+  // app typed, unchanged, is the app's own text like a brief: emptied; anything a person changed or wrote stays.
   it.each([
-    ['missing', 'source-ready-timeout:last=source-not-ready'],
-    ['draft', 'source-ready-timeout:last=source-not-ready'],
+    ['the handoff request this app typed', 'own', true],
+    ['that request with a person\'s words added', 'edited', false],
+    ['a handoff request this app never typed', 'foreign', false]
+  ] as const)('before the click, empties a source composer that holds %s only when it is the app\'s own', async (_name, kind, cleared) => {
+    const typed = '[[CLF-HANDOFF:9cY6SN6A7R4hDbXp7mNVCg]]\n\nChat On Steroids is compacting this conversation. Write the handoff as one reply.';
+    document.execCommand = (command: string, _ui?: boolean, value?: string) => {
+      const selection = document.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!range) return false;
+      if (command === 'delete') { range.deleteContents(); return true; }
+      if (command !== 'insertHTML') return false;
+      range.deleteContents();
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      range.insertNode(template.content);
+      return true;
+    };
+    const link = sourceLink();
+    box.textContent = '';
+    if (kind !== 'foreign') expect(api.insertPrompt(typed, true)).toBe(true);
+    const left = kind === 'edited' ? `${typed}\n\nAlso list the open pull requests.` : typed;
+    box.replaceChildren(...left.split(/\n\n/).map(part => { const p = document.createElement('p'); p.textContent = part; return p; }));
+    let clicks = 0;
+    link.addEventListener('click', event => {
+      event.preventDefault(); clicks++;
+      dom.reconfigure({ url: projectUrl });
+      box.textContent = '';
+    });
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(await entered).toBe(cleared);
+    expect(clicks).toBe(cleared ? 1 : 0);
+    if (!cleared) {
+      expect(failure).toHaveBeenCalledWith('source-ready-timeout:last=source-not-ready:draft=handoff-foreign:clears=0:chips=0');
+      expect(box.textContent?.length).toBeGreaterThan(0);
+    }
+  });
+
+  it.each([
+    ['missing', 'source-ready-timeout:last=source-not-ready:draft=no-editor:clears=0:chips=0'],
+    ['draft', 'source-ready-timeout:last=source-not-ready:draft=other:clears=0:chips=0'],
     ['cancelled', 'current-lost'],
     ['foreign-route', 'wrong-route-before-click']
   ])('never clicks an unready or retired source: %s', async (reason, expectedFailure) => {
@@ -1254,6 +1345,33 @@ describe('native image readiness', () => {
     expect(await draft.clear()).toBe(true);
     expect(api.hasComposerAttachments()).toBe(false); draft.dispose();
   });
+
+  it('sends once when a PNG tile finishes by updating its filename text in place', async () => {
+    const input = upload();
+    input.accept = '';
+    const attachments = document.createElement('div');
+    attachments.setAttribute('data-composer-attachments', '');
+    attachments.innerHTML = '<span><span><span>Uploading</span><button type="button" aria-label="capture.png"></button></span><button type="button" aria-label="Quitar"></button></span>';
+    const filename = attachments.querySelector('span span span')!.firstChild!;
+    input.addEventListener('change', () => document.querySelector('form')!.append(attachments));
+    const file = new dom.window.File(['image bytes'], 'capture.png', { type: 'image/png' });
+    const authorize = vi.fn(async () => true);
+    const click = vi.fn(() => user('Exact app prompt'));
+    button.addEventListener('click', click);
+    const delivery = api.uploadImages([], () => true, undefined, [file])
+      .then(ready => ready && api.send({ beforeSend: authorize }));
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(authorize).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+
+    filename.nodeValue = file.name;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(click).toHaveBeenCalledTimes(1);
+    await expect(delivery).resolves.toBe(true);
+  });
+
   // #1942 (2026-10-30): in German the remove label is "<name> entfernen", the name first, so no file was
   // ever recognized and every message with an attachment hung until "upload not confirmed".
   it.each([['German', 'notes.zip entfernen'], ['no name in the label', 'Datei entfernen']])('accepts the two-button file tile whatever its remove label says (%s)', async (_case, removal) => {
@@ -1345,6 +1463,62 @@ describe('native image readiness', () => {
     const originals = files ? [new dom.window.File(['bytes'], image.name, { type: 'image/webp' })] : [];
     expect(await api.uploadImages(files ? [] : [image], () => true, undefined, originals)).toBe(true);
     expect(wrong).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scenario: 'matching PNG', expected: true },
+    { scenario: 'different bytes', data: 'Yg==' },
+    { scenario: 'different name', name: 'other(20261119-233120).png' },
+    { scenario: 'extra attachment', extra: true },
+    { scenario: 'disabled Send', disabled: true },
+    { scenario: 'draft becomes stale during the read', stale: true },
+  ])('checks the original bytes before sending a timestamped attachment ($scenario)', async ({
+    name = 'image(20261119-233120).png', data = 'YQ==', extra = false, disabled = false, stale = false, expected = false
+  }) => {
+    const input = upload();
+    input.accept = '';
+    let current = true;
+    const stillCurrent = () => current;
+    const draft = api.captureComposerDraft('Exact app prompt', stillCurrent);
+    const recordAttachments = vi.spyOn(draft, 'attachments');
+    const originalRead = dom.window.FileReader.prototype.readAsDataURL;
+    const read = vi.spyOn(dom.window.FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader, file) {
+      originalRead.call(this, file);
+      if (stale) current = false;
+    });
+    const authorize = vi.fn(async () => true);
+    const click = vi.fn(() => user('Exact app prompt'));
+    button.addEventListener('click', click);
+    button.disabled = disabled;
+    input.addEventListener('change', () => {
+      const area = document.createElement('div');
+      area.setAttribute('data-composer-attachments', '');
+      area.innerHTML = `<div role="button" aria-label="${name}"><img alt="${name}" src="data:image/png;base64,${data}"><button type="button" aria-label="Quitar ${name}"></button></div>`;
+      if (extra) area.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Other attachment"></button>');
+      input.form!.append(area);
+    });
+    const file = new dom.window.File(['a'], 'image.png', { type: 'image/png' });
+    try {
+      const delivery = api.uploadImages([], stillCurrent, draft, [file])
+        .then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
+      const settled = vi.fn();
+      void delivery.then(settled);
+
+      if (expected || stale) {
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      } else {
+        await vi.advanceTimersByTimeAsync(600_000);
+      }
+      await expect(delivery).resolves.toBe(expected);
+      if (stale) expect(read).toHaveBeenCalledTimes(1);
+      if (disabled) expect(read).not.toHaveBeenCalled();
+      expect(recordAttachments).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(authorize).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(click).toHaveBeenCalledTimes(expected ? 1 : 0);
+    } finally {
+      draft.dispose();
+      read.mockRestore();
+    }
   });
   it.each(['duplicate', 'disabled', 'foreign'])('does not dispatch an upload with %s native ownership', async reason => {
     const input = upload(); const changed = vi.fn(); input.addEventListener('change', changed);

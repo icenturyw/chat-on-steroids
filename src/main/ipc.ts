@@ -1,3 +1,4 @@
+import { appBrand } from './app-brand.js';
 import { registerAgentOutputIpc } from './agent-output-ipc.js';
 import { onChatsAtOnceChange, resumeAutomaticSends } from './chats-at-once.js';
 import { MAX_CHAT_STYLE_CHARS } from '../shared/chat-style.js';
@@ -729,6 +730,7 @@ function resolvedBinary(config: Config): string | null {
 async function buildState(): Promise<AppState> {
   const config = getConfig();
   return {
+    displayName: appBrand.displayName,
     config,
     status: getStatus(),
     connectorSchemas: Object.fromEntries(
@@ -2273,7 +2275,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const before = found ? { ...found, conversationId: expectedConversationId ?? found.conversationId }
       : expectedConversationId ? { conversationId: expectedConversationId, automation: 'off' as const } : null;
     try {
-      return await stopSessionTurn(id, expectedTurnId);
+      return await stopSessionTurn(id, expectedTurnId, expectedConversationId ? { expectedConversationId } : {});
     } catch (error) {
       if (!(error instanceof Error) || error.message !== 'active_turn_changed') throw error;
       // The answer Stop showed for is no longer running: the app's own work still stops (Haz on #1883),

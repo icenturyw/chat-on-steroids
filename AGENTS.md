@@ -1033,6 +1033,10 @@ with later tool results" promise, and `status` from such a caller with no family
 instead of the empty answer that suggests spawning.
 The Identity notice is present even without a pending repair timer. It names the tools that
 remain usable, reports actual results and forbids replaying successful work to repair identity.
+For standalone MCP clients, `mcp.suppressUnattributedNotices` (Settings → General → For developers,
+off by default) omits that informational notice when unattributed calls are allowed. It does
+not change attribution, tool permissions, errors, provisional Recording context or identity
+recovery notices.
 One process/recipient refusal is never a global edit/terminal refusal. Code-mode children inherit
 caller proof and recheck current permission settings; only the outer response carries notices.
 Windows observations are isolated per request and attach to the exact session on late proof.
@@ -3113,7 +3117,14 @@ Controller construction remains lazy and debugger-API-gated. Verify the producti
 with `scripts/verify-browser-control-entry.mjs`; a replacement fixture worker cannot prove startup.
 Its 25-second RPCs are independent of the durable chat outbox: a dispatched action without a result
 is unconfirmed, never reissued. Browser-incarnation tab handles avoid guessing between browser
-profiles; multiple browsers require explicit selection. The MV3 custodian persists leases and
+profiles; multiple browsers require explicit selection. Each entry of the `browser_tabs list` browsers
+list (`id`, `name`, `enabled`) also carries `host`: `cos` for the built-in browser, `browser` for an
+ordinary one, `unknown` when the extension build sent no usable `x-extension-host` (an older build). A
+tab list from one browser carries `browser: { id, name, host }`, also when it is the only one connected;
+the broker writes it from its own poll record, never from the extension's reply. `host` is discovery
+information on the same trust as the header the app already routes by (the extension reports it itself): it says
+which kind of browser an id belongs to, not who controls it, and it is not proof of ownership or a host
+generation (#482). The MV3 custodian persists leases and
 one pending result receipt in session storage. After worker reconstruction it renews debugger
 subscriptions; it does not auto-attach a debugger Chrome has cancelled. Detach/unpair/restart
 revoke custody. In-flight work cannot borrow a replacement lease.
@@ -3275,6 +3286,11 @@ result and three-argument callers; an optional fourth callback reports bounded p
 existing reads (no new UI operations). Bootstrap forwards them as optional `modelSelection` on
 `command_step` with the telemetry-only `step: model-diagnostic`. The bridge validates the strict
 identity/enum-only shape in `shared/model-selection-diagnostic.ts` for the redeemed command owner.
+A version of the picker that has no row to open (#2305: ChatGPT's older models sit in an "Older models"
+submenu) is skipped, not fatal: `selectModelSettings` and `inspectModelSettings` use the versions they could
+read, and name the others in the optional `skippedVersions` of the diagnostic (absent when none) and as the
+catalog observation's `error: 'versions_skipped'` beside its models. A model or effort found nowhere while a
+version was skipped is refused as `unreadable`, never as absent, and an effort is never rounded then.
 Unreadable reads retain the last observed pair/version. The service worker authorizes reports in
 the existing tab queue, but sends telemetry outside it: one HTTP flight and one coalesced successor
 per tab. It preserves attempt/final ordering and rechecks document, navigation and connection

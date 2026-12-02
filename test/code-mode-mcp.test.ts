@@ -314,7 +314,7 @@ it.runIf(process.platform === 'win32').each([true, false])('routes sky through D
     callers.push(currentCall()!.caller.sessionId!);
     return { windows: [window], screen: { x: 0, y: 0, width: 2, height: 2 } } as never;
   });
-  vi.spyOn(desktopBackend, 'getWindowState').mockResolvedValue({ window, elements: [{ ref: 'fixture-ref', role: 'Button', name: 'Owned button', actions: ['invoke'], bounds: { x: 0, y: 0, width: 2, height: 2 } }],
+  vi.spyOn(desktopBackend, 'getWindowState').mockResolvedValue({ window, elements: [{ ref: 'g17_s4_e1', role: 'Button', name: 'Owned button', actions: ['invoke'], bounds: { x: 0, y: 0, width: 2, height: 2 } }],
     screenshot: { frameId: 1, data, width: 2, height: 2, windowId: 77, region: { x: 0, y: 0, width: 2, height: 2 }, scale: 1 }, related: []
   } as never);
   const action = vi.spyOn(desktopBackend, 'act').mockImplementation(async () => {
@@ -334,10 +334,13 @@ it.runIf(process.platform === 'win32').each([true, false])('routes sky through D
   expect(observed.result.content.filter((item: any) => item.type === 'image')).toHaveLength(1);
   expect(text(observed)).toContain('0: Button');
   const publicWindow = { app: window.app, id: window.id, title: window.title };
-  const clicked = await rpc('tools/call', { name: 'exec', arguments: { code: `await sky.click({window:${JSON.stringify(publicWindow)},element_index:0}); text("accepted");` } }, who.requestId, 'desktop');
+  const tree = JSON.parse(emittedText(observed)).tree as string;
+  const token = /element_token="([^"]+)"/.exec(tree)?.[1];
+  expect(token).toBe('g17_s4_e1');
+  const clicked = await rpc('tools/call', { name: 'exec', arguments: { code: `await sky.click(${JSON.stringify({ window: publicWindow, element_token: token })}); text("accepted");` } }, who.requestId, 'desktop');
   expect(emittedText(clicked)).toBe('accepted');
   if (!attributed) expect(text(clicked)).toContain('does not switch on Read-only mode or disable tools');
-  expect(action).toHaveBeenCalledExactlyOnceWith([{ type: 'click_ref', ref: 'fixture-ref', button: 'left', count: 1 }], { window: 77, app: 'fixture.exe' });
+  expect(action).toHaveBeenCalledExactlyOnceWith([{ type: 'click_ref', ref: token, button: 'left', count: 1, semanticOnly: true }], { window: 77, app: 'fixture.exe' });
   expect(callers).toEqual([who.session.id, who.session.id]);
   ctx.caps = { ...ctx.caps, control: false };
   const revoked = await rpc('tools/call', { name: 'exec', arguments: { code: `await sky.activate_window({window:${JSON.stringify(publicWindow)}}); text("should not run");` } }, who.requestId, 'desktop');

@@ -68,8 +68,7 @@ public static class AccessibilityFixture {
       Console.WriteLine(targetHandle.ToInt64() + "," + popup.Handle.ToInt64() + "," + new WindowInteropHelper(unrelated).Handle.ToInt64()); Console.Out.Flush();
       var reader = new Thread(delegate() {
         string command;
-        while ((command = Console.ReadLine()) != null) {
-          if (command == "quit") { window.Dispatcher.Invoke(new Action(delegate { popup.Dispose(); unrelated.Close(); window.Close(); })); return; }
+        while ((command = Console.ReadLine()) != null && command != "quit") {
           window.Dispatcher.Invoke(new Action(delegate {
             if (command == "document") { document.Visibility = Visibility.Visible; window.UpdateLayout(); }
             if (command == "browser") { window.BrowserRoot = true; document.Visibility = Visibility.Collapsed; window.UpdateLayout(); }
@@ -77,6 +76,7 @@ public static class AccessibilityFixture {
             Console.Out.Flush();
           }));
         }
+        window.Dispatcher.Invoke(new Action(delegate { popup.Dispose(); unrelated.Close(); window.Close(); }));
       }); reader.IsBackground = true; reader.Start();
     };
     application.Run(window);
@@ -101,8 +101,10 @@ $info.FileName = $exe; $info.UseShellExecute = $false; $info.CreateNoWindow = $t
 $info.RedirectStandardOutput = $true; $info.RedirectStandardInput = $true
 $owned = [System.Diagnostics.Process]::Start($info)
 try {
+  Write-Output 'Waiting for fixture window handles'
   $handles = $owned.StandardOutput.ReadLine() -split ','
   $id = [int64]$handles[0]; $popupId = [int64]$handles[1]; $unrelatedId = [int64]$handles[2]
+  Write-Output 'Observing fixture window'
   $snapshot = Handle-Request @{ op = 'snapshot'; id = $id; includeScreenshot = $false; includeUi = $true; includeRelated = $true; maxResults = 100 }
   $relatedIds = @($snapshot.relatedWindows | ForEach-Object { $_.id })
   if ($popupId -notin $relatedIds -or $unrelatedId -in $relatedIds -or $relatedIds.Count -gt 3) { throw ('related popup ownership failed: ' + ($relatedIds -join ',')) }
@@ -110,6 +112,7 @@ try {
   if ($null -eq (Get-WindowRow $popupId)) { throw 'exact empty-title popup lookup failed' }
   $nativeWindow = Get-WindowRow $id
   if (!$nativeWindow.app -or !$nativeWindow.processId -or !$nativeWindow.processPath -or $nativeWindow.dpi -lt 96) { throw 'native window identity or DPI missing' }
+  Write-Output 'Checking fixture app identity'
   $apps = Get-WindowsApps @{limit=100}
   $app = @($apps.apps | Where-Object { $_.id -ceq $nativeWindow.app })
   if ($app.Count -ne 1 -or $id -notin @($app[0].windows | ForEach-Object { $_.id })) { throw 'real window did not join its native app identity' }
@@ -125,7 +128,8 @@ try {
   }
   if ('invoke' -notin $rows.invoke.actions -or 'toggle' -notin $rows.toggle.actions -or 'select' -notin $rows.second.actions -or 'expand' -notin $rows.expand.actions -or 'scroll_down' -notin $rows.scroll.actions) { throw 'supported semantic actions not projected' }
   if ($rows.second.depth -le $rows.list.depth) { throw 'hierarchy depth not retained' }
-  if ($snapshot.document_text -notmatch 'first' -or $snapshot.selected_text -ne 'first') { throw ('text context missing: ' + ($snapshot | ConvertTo-Json -Depth 8 -Compress)) }
+  if ($snapshot.document_text -notmatch '^first') { throw 'fixture document text missing' }
+  if ($snapshot.selected_text -ne 'first' -or $snapshot.selection_unavailable) { throw 'fixture selection missing' }
   if (($snapshot.document_text.Length + $snapshot.selected_text.Length) -ne 8000) { throw 'long document text was not bounded to the shared budget' }
   function Act([string]$key, [string]$action) {
     $row = $rows[$key]
@@ -135,12 +139,44 @@ try {
     $owned.StandardInput.WriteLine('state'); $owned.StandardInput.Flush()
     return ($owned.StandardOutput.ReadLine() -split '\|')
   }
+  if ($rows.toggle.toggleState -ne 'Off' -or $rows.expand.expandCollapseState -ne 'Collapsed') { throw 'initial UIA states missing' }
+  if ($rows.invoke.ContainsKey('toggleState') -or $rows.invoke.ContainsKey('expandCollapseState')) { throw 'unsupported UIA state was invented' }
+  Write-Output 'Checking UI Automation actions'
+  function StrictClick([string]$key, [string]$button, [int]$count) {
+    # A regression must fail before the fixture can take the tester's physical input.
+    function Assert-Focused { throw 'Unexpected foreground input path during semantic click' }
+    return Handle-Request @{ op = 'act'; targetWindow = $id; actions = @(@{
+      type = 'click_ui'; window = $id; snapshotId = $snapshot.snapshotId; runtimeKey = $rows[$key].runtimeKey
+      semanticOnly = $true; button = $button; count = $count
+    }) }
+  }
+  if ([Clf]::InputIsFocused($id)) { throw 'expected a background fixture' }
+  $foregroundBefore = [Clf]::ForegroundId()
+  $cursorBefore = [Clf]::Cursor()
+  $result = StrictClick 'toggle' 'left' 1
+  if (-not $result.ok -or $result.routes[0] -ne 'uia' -or (Read-State)[0] -ne '1') { throw 'click_ref did not use native toggle' }
+  if ([Clf]::ForegroundId() -ne $foregroundBefore) { throw 'background checkbox click changed the foreground window' }
+  if ([Clf]::Cursor() -ne $cursorBefore) { throw 'background checkbox click moved the pointer' }
+  foreach ($case in @(@('editor','left',1), @('toggle','right',1), @('toggle','left',2))) {
+    $result = StrictClick $case[0] $case[1] $case[2]
+    if ($result.ok -ne $false -or $result.error_code -ne 'BACKGROUND_UNAVAILABLE' -or $result.completed_count -ne 0) { throw 'background click did not refuse physical fallback' }
+  }
+  if ([Clf]::ForegroundId() -ne $foregroundBefore -or (Read-State)[0] -ne '1') { throw 'refusal changed focus or clicked the checkbox' }
+  $result = Act 'toggle' 'toggle'; if (-not $result.ok -or (Read-State)[0] -ne '0') { throw 'could not reset fixture checkbox' }
   foreach ($pair in @(@('invoke','invoke'), @('toggle','toggle'), @('second','select'), @('expand','expand'), @('scroll','scroll_down'), @('scroll','scroll_right'))) {
     $result = Act $pair[0] $pair[1]
     if ($result.ok -ne $true -or $result.completed_count -ne 1 -or $result.routes[0] -ne 'uia') { throw ('semantic action failed: ' + ($result | ConvertTo-Json -Compress)) }
   }
   $state = Read-State
   if ($state[0] -ne '1' -or $state[1] -ne '1' -or $state[2] -ne '1' -or $state[3] -ne '1' -or [double]$state[4] -le 0 -or [double]$state[5] -le 0) { throw ('native patterns did not change controls: ' + ($state -join '|')) }
+  $updated = Handle-Request @{ op = 'snapshot'; id = $id; includeScreenshot = $false; includeUi = $true; maxResults = 100 }
+  if (($updated.elements | Where-Object automationId -eq 'toggle').toggleState -ne 'On' -or
+      ($updated.elements | Where-Object automationId -eq 'expand').expandCollapseState -ne 'Expanded') { throw 'updated UIA states missing' }
+  $written = Handle-Request @{ op = 'act'; targetWindow = $id; actions = @(@{
+    type = 'set_value_ui'; window = $id; snapshotId = $snapshot.snapshotId; runtimeKey = $rows.editor.runtimeKey; value = 'Native readback'
+  }) }
+  $editor = Find-UiElements @{ id = $id; query = 'editor'; maxResults = 1 }
+  if (!$written.ok -or $editor.document_text -notmatch '^Native readback') { throw 'UIA Value write did not reach the editor' }
   $result = Act 'invoke' 'toggle'
   if ($result.ok -ne $false -or $result.error_code -ne 'UI_ACTION_UNSUPPORTED' -or $result.completed_count -ne 0) { throw 'unsupported action did not reject without effects' }
   $result = Act 'disabled' 'invoke'
@@ -187,7 +223,7 @@ try {
   # document text. The same real UIA editor remains available in the tree.
   $owned.StandardInput.WriteLine('browser'); $owned.StandardInput.Flush(); $null = $owned.StandardOutput.ReadLine()
   $browser = Find-UiElements @{ id = $id; maxResults = 100 }
-  if ((Get-UiRoot $id).Current.ClassName -ne 'BrowserRootView') { throw 'browser root fixture missing' }
+  if ($script:Uia.ClassName((Get-UiRoot $id)) -ne 'BrowserRootView') { throw 'browser root fixture missing' }
   if (-not @($browser.elements | Where-Object { $_.automationId -eq 'editor' }).Count) { throw 'browser editor missing from indexed controls' }
   if ($null -ne $browser.document_text -or $null -ne $browser.selected_text) { throw 'browser toolbar text presented as page content' }
   $owned.StandardInput.WriteLine('document'); $owned.StandardInput.Flush(); $null = $owned.StandardOutput.ReadLine()

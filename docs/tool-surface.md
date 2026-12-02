@@ -226,6 +226,21 @@ Linux does not advertise or execute these schemas. Windows publishes one tool pe
 `activate_window` act; `read_clipboard` and `write_clipboard` follow the clipboard permissions.
 macOS publishes `observe` and `computer`, described below.
 
+On Windows, call `get_window_state({window, include_text:true, include_screenshot:false})`
+and copy the intended control's `element_token` from the tree. Pass it to
+`click({window, element_token})` for a background left click. The helper uses the
+control's UI Automation Invoke, Toggle or SelectionItem pattern. If the control
+cannot handle that click, the tool returns `BACKGROUND_UNAVAILABLE` before any
+physical input. Existing `element_index` clicks can still use the physical mouse.
+
+`set_value` and `perform_secondary_action` accept the same token. Each new
+observation of the window issues fresh tokens. After input, read the window again
+to verify the effect. For example, a checkbox that supports Toggle reports
+`[toggle=Off]` or `[toggle=On]`, and a collapsed section can report
+`[expand=Expanded]` after expansion. Providers can also report intermediate states.
+If Windows cannot supply a readable text selection, the tree reports
+`selection_unavailable: true`. The document text and control states can still be read.
+
 ### `linux_observe` (read-only screenshots and semantic observation, Linux)
 
 The screenshot-only part 2 first published `linux_observe` after a person enabled

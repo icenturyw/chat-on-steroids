@@ -62,6 +62,7 @@ const fake = vi.hoisted(() => {
         displays: [rect], captureMode: 'window', focused: true,
         snapshotId: 41, truncated: request.maxResults === 1,
         elements: [{ runtimeKey: 'button', name: 'Example', role: 'Button', enabled: true,
+          toggleState: 'Indeterminate', expandCollapseState: 'PartiallyExpanded',
           offscreen: false, bounds: { x: 10, y: 10, width: 20, height: 20 } }],
         cursor: { x: 20, y: 20 },
         routes: (request.actions ?? []).map(() => 'uia')
@@ -150,6 +151,17 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     expect(fake.children).toHaveLength(1);
   });
 
+  it('does not reissue a transcript element token when a new app observes the same window', async () => {
+    const old = (await computer.findUi({ window: 77 })).elements[0]!.ref;
+    await computer.stopComputerHelper();
+    vi.resetModules();
+    computer = await import('../src/main/computer/index.js');
+    const fresh = (await computer.findUi({ window: 77 })).elements[0]!.ref;
+    expect(fresh).not.toBe(old);
+    await expect(computer.act([{ type: 'click_ref', ref: old }])).rejects.toThrow('UNKNOWN_UI_REF');
+    expect(fake.requests.some(request => request.op === 'act')).toBe(false);
+  });
+
   it('keeps fractional scaled control edges inside the actual returned image', async () => {
     fake.overrides.geometry = true;
     const state = await computer.getWindowState({ window: 77 });
@@ -159,7 +171,9 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
   });
   it('preserves native accessibility truncation without claiming a text result when text was not requested', async () => {
     expect((await computer.getWindowState({ window: 77, maxElements: 1, includeScreenshot: false })).uiTruncated).toBe(true);
-    expect((await computer.getWindowState({ window: 77, maxElements: 2, includeScreenshot: false })).uiTruncated).toBe(false);
+    const state = await computer.getWindowState({ window: 77, maxElements: 2, includeScreenshot: false });
+    expect(state.uiTruncated).toBe(false);
+    expect(state.elements[0]).toMatchObject({ toggleState: 'Indeterminate', expandCollapseState: 'PartiallyExpanded' });
     expect((await computer.getWindowState({ window: 77, includeUi: false, includeScreenshot: false })).uiTruncated).toBeUndefined();
   });
   it('retains semantic refs without inventing image coordinates for a zero-bounds control', async () => {
@@ -242,6 +256,11 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     await computer.act([{ type: 'click_ref', ref: state.elements[0]!.ref, button: 'right', count: 2 }], { window: 77, app: 'fixture.exe' });
     expect(fake.requests.filter(request => request.op === 'act').at(-1)).toMatchObject({
       targetWindow: 77, targetApp: 'fixture.exe', actions: [{ type: 'click_ui', window: 77, button: 'right', count: 2 }]
+    });
+    await computer.act([{ type: 'click_ref', ref: state.elements[0]!.ref, semanticOnly: true }], { window: 77, app: 'fixture.exe' });
+    expect(fake.requests.at(-1)).toMatchObject({
+      targetWindow: 77, targetApp: 'fixture.exe',
+      actions: [{ type: 'click_ui', runtimeKey: 'button', snapshotId: 41, semanticOnly: true }]
     });
   });
 

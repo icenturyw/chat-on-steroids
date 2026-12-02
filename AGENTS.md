@@ -6767,7 +6767,7 @@ is bounded per exact caller or permitted request ID, contains no pixels/text, an
 its indexes/geometry. Late proof aliases a request's state only to its own session. Different
 unresolved requests cannot borrow observations. Headerless calls retain a separate legacy
 anonymous context; opting out refuses indexed/coordinate input without exact identity.
-Explicit activation consumes observation state too; ordinary input already activates its target.
+Explicit activation consumes observation state too. Physical input activates its target.
 Apps `launch_app` starts on Windows are the helper's child processes, so a retired helper (timeout,
 crash, quit) ends only itself (`terminateProcess`), never its tree; `test/computer-helper-retirement.test.ts`.
 Late observations and replaced principals cannot lend another call their state.
@@ -6828,7 +6828,10 @@ still descend from the same current UI root; liveness of an old tab's provider a
 Document text selects one provider within the existing bounded traversal, preferring a Document
 over native editors. Browser toolbar editors never supply page text; an unobserved page leaves
 document text absent. Native apps retain editor text when no Document provider is observed.
-Read document/selection text once under their shared 8,000-character budget.
+Read document/selection text under their shared 8,000-character budget.
+Read selection ranges from the native UI Automation text-range array. If the
+provider rejects selection reading, report `selection_unavailable: true` and
+read the document independently under the shared output budget.
 
 Windows physical input requires a returned Window `{app,id,title?}` and activates/checks it before
 each action. App identity, pixel frames and refs must match that target; popup input rechecks its
@@ -6846,7 +6849,21 @@ an immediate Windows return value alone cannot establish the result.
 The focus attempt temporarily joins distinct helper, foreground and target thread pairs and
 detaches only successful joins in reverse order, including exceptional exits. This changes
 activation preparation; the actual foreground and input-target checks still own permission to type.
-UIA actions resolve exact snapshot refs without a physical fallback for unsupported patterns.
+Windows accessibility rows with a usable native ref expose it as `element_token`.
+The Windows helper creates one `IUIAutomation2` client with `AutoSetFocus` off,
+checks that setting and uses the same client for cached traversal and input.
+`computer/windows-uia.ts` imports Windows' system COM type library in memory.
+The Window2 facade resolves that token only in the calling context's current tree for
+the exact window. Re-observation of that window replaces its tokens, including after a
+filtered search. A fresh main process seeds a new helper generation so a saved chat token
+cannot alias the same sequence of snapshots after restart. `click`, `set_value` and
+`perform_secondary_action` accept a token or the legacy numeric index. A token click
+uses one left-click UIA Invoke, Toggle or SelectionItem action. Missing patterns and
+unsupported button/count requests return `BACKGROUND_UNAVAILABLE` before any physical
+click or helper activation. Legacy index clicks retain their physical fallback.
+Read a fresh tree to verify the result. Toggle and expand/collapse states are read
+from the provider's cached UIA properties when available. An accepted invocation alone
+does not establish its application effect.
 App enumeration joins installed and running apps only by exact native AUMID or executable path,
 including their windows and observed running status. Launch accepts a Shell app ID or explicit
 `.exe` path/PATH application name without arguments. Launch acknowledgement requires later

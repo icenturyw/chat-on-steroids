@@ -7,19 +7,23 @@ const windowSchema = z.object({ app: z.string().min(1), id: z.number().int().pos
 const point = { x: z.number().finite(), y: z.number().finite() };
 const wheelDelta = z.number().finite().min(-1_200_000).max(1_200_000);
 const screenshotId = z.string().min(1).optional();
+const elementSelector = {
+  element_index: z.number().int().nonnegative().optional(),
+  element_token: z.string().min(1).max(64).optional()
+};
 export const WINDOWS_API_SCHEMAS = {
   list_windows: z.object({}),
   get_window: z.object({ id: z.number().int().positive(), app: z.string().min(1).optional() }),
   list_apps: z.object({}),
   launch_app: z.object({ app: z.string().min(1).max(32768) }),
   get_window_state: z.object({ window: windowSchema, include_screenshot: z.boolean().optional(), include_text: z.boolean().optional(), query: z.string().max(256).optional(), role: z.string().max(100).optional(), max_elements: z.number().int().min(1).max(100).optional() }),
-  click: z.object({ window: windowSchema, click_count: z.number().int().min(1).max(3).optional(), element_index: z.number().int().nonnegative().optional(), mouse_button: z.enum(['left', 'right', 'middle', 'l', 'r', 'm']).optional(), screenshotId, x: point.x.optional(), y: point.y.optional() }),
+  click: z.object({ window: windowSchema, ...elementSelector, click_count: z.number().int().min(1).max(3).optional(), mouse_button: z.enum(['left', 'right', 'middle', 'l', 'r', 'm']).optional(), screenshotId, x: point.x.optional(), y: point.y.optional() }),
   press_key: z.object({ window: windowSchema, key: z.string().min(1).max(200) }),
   type_text: z.object({ window: windowSchema, text: z.string().max(100000) }),
   scroll: z.object({ window: windowSchema, screenshotId, ...point, scrollX: wheelDelta, scrollY: wheelDelta }),
-  set_value: z.object({ window: windowSchema, element_index: z.number().int().nonnegative(), value: z.string().max(100000) }),
+  set_value: z.object({ window: windowSchema, ...elementSelector, value: z.string().max(100000) }),
   drag: z.object({ window: windowSchema, from_x: point.x, from_y: point.y, to_x: point.x, to_y: point.y, screenshotId }),
-  perform_secondary_action: z.object({ window: windowSchema, element_index: z.number().int().nonnegative(), action: z.string().min(1).max(100) }),
+  perform_secondary_action: z.object({ window: windowSchema, ...elementSelector, action: z.string().min(1).max(100) }),
   activate_window: z.object({ window: windowSchema })
 } as const;
 export const WINDOWS_API_METHODS = WINDOWS_COMPUTER_METHODS;
@@ -27,7 +31,7 @@ export type WindowsWindow = z.infer<typeof windowSchema> & { state?: WindowInfo[
 export interface WindowsWindowState {
   window: WindowsWindow;
   focused: boolean | null;
-  accessibility: null | { tree: string; truncated: boolean | null; document_text?: string; focused_element?: string; selected_elements?: string[]; selected_text?: string };
+  accessibility: null | { tree: string; truncated: boolean | null; document_text?: string; focused_element?: string; selected_elements?: string[]; selected_text?: string; selection_unavailable?: true };
   accessibility_error?: { code: string; message: string };
   screenshot_error?: { code: string; message: string };
   screenshots: Array<{ id: string; url: string; width: number; height: number; originX: number; originY: number; zIndex: number }>;
@@ -40,7 +44,7 @@ export interface WindowsComputerBackend {
 }
 const labels: Record<UiActionName, string> = { invoke: 'Invoke', toggle: 'Toggle', select: 'Select', expand: 'Expand', collapse: 'Collapse', focus: 'Raise', scroll_up: 'Scroll Up', scroll_down: 'Scroll Down', scroll_left: 'Scroll Left', scroll_right: 'Scroll Right', scroll_into_view: 'Scroll Into View' };
 type Frame = Pick<Screenshot, 'frameId' | 'width' | 'height' | 'windowId'> & { app: string };
-type State = { app: string; frames: Map<string, Frame>; primary?: string; refs: Array<{ ref: string; actions: UiActionName[] }> };
+type State = { app: string; frames: Map<string, Frame>; primary?: string; refs: Array<{ ref?: string; actions: UiActionName[] }> };
 function publicWindow(value: WindowInfo): WindowsWindow {
   const app = value.app || value.appUserModelId || value.processPath;
   if (!app) throw new ComputerError('WINDOW_IDENTITY_UNAVAILABLE: observe a window with an exact native app identity.');
@@ -75,10 +79,17 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
     if (!state || state.app !== window.app) throw new ComputerError('STALE_WINDOW_STATE: call get_window_state before using indexes or coordinates.');
     return state;
   }
-  function element(window: WindowsWindow, index: number) {
-    const ref = stateFor(window).refs[index];
-    if (!ref) throw new ComputerError('ELEMENT_NOT_FOUND: index is absent from the latest window state.');
-    return ref;
+  function element({ window, element_index, element_token }: { window: WindowsWindow; element_index?: number; element_token?: string }) {
+    if ((element_index === undefined) === (element_token === undefined)) {
+      throw new ComputerError('INVALID_ARGUMENT: supply exactly one element_token or element_index.');
+    }
+    const refs = stateFor(window).refs;
+    const found = element_index === undefined ? refs.find(row => row.ref === element_token) : refs[element_index];
+    if (!found?.ref) {
+      if (element_token !== undefined) throw new ComputerError('STALE_ELEMENT_TOKEN: use a token from the latest accessibility observation of this window.');
+      throw new ComputerError('ELEMENT_NOT_FOUND: index has no actionable reference in the latest window state.');
+    }
+    return { ref: found.ref, actions: found.actions };
   }
   function coordinate(window: WindowsWindow, id: string | undefined, x: number, y: number) {
     const state = stateFor(window);
@@ -137,7 +148,10 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
       if (states.get(args.window.id) !== pending) throw new ComputerError('STALE_WINDOW_STATE: observation was superseded.');
       const window = publicWindow(result.window);
       if (window.app !== args.window.app) throw new ComputerError('STALE_WINDOW: app identity changed.');
-      const state: State = { app: window.app, frames: new Map(), refs: result.elements.map(e => ({ ref: e.ref, actions: [...(e.actions ?? [])] })) };
+      const elements = includeUi && !result.uiUnavailable ? result.elements : [];
+      const state: State = { app: window.app, frames: new Map(), refs: elements.map(e => ({
+        ref: e.ref.startsWith('unavailable-') ? undefined : e.ref, actions: e.actions ?? []
+      })) };
       const screenshots: WindowsWindowState['screenshots'] = [];
       // EnumWindows supplies related windows from highest to lowest z-order.
       const shots = [result.screenshot, ...(result.related ?? []).map(r => r.screenshot).reverse()];
@@ -150,16 +164,27 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
         if (shot === result.screenshot) state.primary = id;
         screenshots.push({ id, url: `data:image/png;base64,${shot.data}`, width: shot.width, height: shot.height, originX: shot.region.x, originY: shot.region.y, zIndex: screenshots.length });
       }
-      const lines = result.elements.map((e, i) => `${'\t'.repeat(Math.min(30, e.depth ?? 0))}${i}: ${e.role} ${JSON.stringify(e.name)}${e.actions?.length ? ` [${e.actions.map(a => labels[a]).join(', ')}]` : ''}${e.offscreen ? ' [offscreen]' : ''}${e.enabled === false ? ' [disabled]' : ''}${e.bounds.width <= 0 || e.bounds.height <= 0 ? ' [no pixel bounds]' : ''}`);
-      const focusedIndex = result.elements.findIndex(e => e.ref === result.accessibility?.focusedElement || e.focused);
-      const selected = lines.filter((_line, i) => result.elements[i]?.selected);
+      const lines = elements.map((e, i) => {
+        const parts = [`${'\t'.repeat(Math.min(30, e.depth ?? 0))}${i}: ${e.role} ${JSON.stringify(e.name)}`];
+        if (e.actions?.length) parts.push(`[${e.actions.map(a => labels[a]).join(', ')}]`);
+        if (e.offscreen) parts.push('[offscreen]');
+        if (e.enabled === false) parts.push('[disabled]');
+        if (e.bounds.width <= 0 || e.bounds.height <= 0) parts.push('[no pixel bounds]');
+        if (e.toggleState) parts.push(`[toggle=${e.toggleState}]`);
+        if (e.expandCollapseState) parts.push(`[expand=${e.expandCollapseState}]`);
+        if (state.refs[i]?.ref) parts.push(`element_token=${JSON.stringify(e.ref)}`);
+        return parts.join(' ');
+      });
+      const focusedIndex = elements.findIndex(e => e.ref === result.accessibility?.focusedElement || e.focused);
+      const selected = lines.filter((_line, i) => elements[i]?.selected);
       const accessibility = !includeUi || result.uiUnavailable ? null : {
         truncated: result.uiTruncated ?? null,
         tree: lines.join('\n'),
         ...(result.accessibility?.documentText === undefined ? {} : { document_text: result.accessibility.documentText }),
         ...(focusedIndex < 0 ? {} : { focused_element: lines[focusedIndex] }),
         ...(selected.length ? { selected_elements: selected } : {}),
-        ...(result.accessibility?.selectedText === undefined ? {} : { selected_text: result.accessibility.selectedText })
+        ...(result.accessibility?.selectedText === undefined ? {} : { selected_text: result.accessibility.selectedText }),
+        ...(result.accessibility?.selectionUnavailable ? { selection_unavailable: true as const } : {})
       };
       pending.state = state;
       // Preserve native evidence instead of hiding failed focus/text behind a
@@ -176,9 +201,14 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
     async click(input: unknown): Promise<void> {
       const a = parse('click', input);
       const button = ({ l: 'left', r: 'right', m: 'middle' } as Record<string, string>)[a.mouse_button ?? 'left'] ?? a.mouse_button ?? 'left';
-      if (a.element_index !== undefined) {
-        if (a.x !== undefined || a.y !== undefined || a.screenshotId !== undefined) throw new ComputerError('Choose element_index or screenshot coordinates.');
-        await mutate(a.window, { type: 'click_ref', ref: element(a.window, a.element_index).ref, button, count: a.click_count ?? 1 });
+      if (a.element_index !== undefined || a.element_token !== undefined) {
+        if (a.x !== undefined || a.y !== undefined || a.screenshotId !== undefined) throw new ComputerError('INVALID_ARGUMENT: choose an element or screenshot coordinates.');
+        const { ref } = element(a);
+        const count = a.click_count ?? 1;
+        if (a.element_token && (button !== 'left' || count !== 1)) {
+          throw new ComputerError('BACKGROUND_UNAVAILABLE: element_token supports a single left click through UI Automation.');
+        }
+        await mutate(a.window, { type: 'click_ref', ref, button, count, ...(a.element_token ? { semanticOnly: true as const } : {}) });
       } else {
         if (a.x === undefined || a.y === undefined) throw new ComputerError('Coordinate click requires x and y.');
         const p = coordinate(a.window, a.screenshotId, a.x, a.y);
@@ -197,14 +227,14 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
       await mutate(a.window, { type: 'scroll', x: p.x, y: p.y, scroll_x: Math.round(a.scrollX), scroll_y: Math.round(a.scrollY), scrollUnit: 'wheel' }, p.opts);
     },
     async set_value(input: unknown): Promise<void> {
-      const a = parse('set_value', input); await mutate(a.window, { type: 'set_value', ref: element(a.window, a.element_index).ref, text: a.value });
+      const a = parse('set_value', input); await mutate(a.window, { type: 'set_value', ref: element(a).ref, text: a.value });
     },
     async drag(input: unknown): Promise<void> {
       const a = parse('drag', input); const from = coordinate(a.window, a.screenshotId, a.from_x, a.from_y); const to = coordinate(a.window, a.screenshotId, a.to_x, a.to_y);
       await mutate(a.window, { type: 'drag', path: [{ x: from.x, y: from.y }, { x: to.x, y: to.y }] }, from.opts);
     },
     async perform_secondary_action(input: unknown): Promise<void> {
-      const a = parse('perform_secondary_action', input); const ref = element(a.window, a.element_index);
+      const a = parse('perform_secondary_action', input); const ref = element(a);
       const action = ref.actions.find(key => labels[key].toLowerCase() === a.action.trim().toLowerCase());
       if (!action) throw new ComputerError('ACTION_UNAVAILABLE: choose an action label from the latest element.');
       await mutate(a.window, { type: 'ui_action', ref: ref.ref, action });

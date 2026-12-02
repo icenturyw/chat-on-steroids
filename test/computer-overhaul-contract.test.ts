@@ -16,8 +16,8 @@ describe('desktop helper overhaul contract', () => {
     expect(HELPER_SCRIPT).not.toContain("$mode = 'screen_fallback'");
     expect(HELPER_SCRIPT).toContain("$mode = 'window'");
     expect(HELPER_SCRIPT).not.toContain('$root.FindAll(');
-    expect(HELPER_SCRIPT).toContain('TreeWalker]::ControlViewWalker');
-    expect(HELPER_SCRIPT).toContain('System.Windows.Automation.CacheRequest');
+    expect(HELPER_SCRIPT).toContain('get_ControlViewWalker');
+    expect(HELPER_SCRIPT).toContain('GetFirstChildElementBuildCache');
   });
 
   it('returns exact partial-batch evidence and snapshot-scopes UI handles', () => {

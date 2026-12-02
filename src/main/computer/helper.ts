@@ -15,6 +15,7 @@
 
 import { WINDOWS_CAPTURE_BOOTSTRAP } from './windows-capture.js';
 import { WINDOWS_APP_IDENTITY_SOURCE, WINDOWS_APPS_SCRIPT } from './windows-apps.js';
+import { WINDOWS_UIA_SOURCE } from './windows-uia.js';
 import { WINDOWS_KEYS_SOURCE } from './windows-keys.js';
 import { BROWSER_PROCESS_PATTERN } from './browser-chords.js';
 
@@ -533,6 +534,7 @@ public static class Clf {
   }
 
 }
+${WINDOWS_UIA_SOURCE}
 ${WINDOWS_KEYS_SOURCE}
 ${WINDOWS_APP_IDENTITY_SOURCE}
 '@ -ReferencedAssemblies System.Drawing
@@ -612,14 +614,22 @@ function Assert-Focused([int64]$id) {
   }
 }
 
+$script:Uia = $null
+# LookupById uses the managed ControlType catalog, populated by its static initializer.
+[Runtime.CompilerServices.RuntimeHelpers]::RunClassConstructor([System.Windows.Automation.ControlType].TypeHandle)
 function Ui-RuntimeKey($element) {
-  try { return (@($element.GetRuntimeId()) -join '.') } catch { return '' }
+  try { return (@($script:Uia.RuntimeId($element)) -join '.') } catch { return '' }
+}
+
+function Initialize-UiAutomation {
+  if ($null -eq $script:Uia) { $script:Uia = [CosUia]::new() }
 }
 
 function Get-UiRoot([int64]$id) {
-  $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$id)
+  Initialize-UiAutomation
+  $root = $script:Uia.Window($id)
   if ($null -eq $root) { throw "UIA_FAILED: no accessible window with id $id" }
-  if ($root.Current.ClassName -ne 'Chrome_WidgetWin_1') { return $root }
+  if ($script:Uia.ClassName($root) -ne 'Chrome_WidgetWin_1') { return $root }
   $window = Get-WindowRow $id
   if ($null -eq $window) { throw "UIA_FAILED: window $id disappeared during observation" }
   if ($window.process -notmatch '${BROWSER_PROCESS_PATTERN.source}') { return $root }
@@ -628,17 +638,16 @@ function Get-UiRoot([int64]$id) {
   # old tabs, plausible bounds and even IsOffscreen=false. BrowserRootView owns
   # the current browser UI, including its address bar and selected document.
   # Select that exact provider before spending the bounded element traversal.
-  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-  $child = $walker.GetFirstChild($root)
+  $child = $script:Uia.First($root)
   $browserRoot = $null
   $visited = 0
   while ($null -ne $child -and $visited -lt 128) {
     $visited += 1
-    if ($child.Current.ClassName -eq 'BrowserRootView') {
+    if ($script:Uia.ClassName($child) -eq 'BrowserRootView') {
       if ($null -ne $browserRoot) { throw 'UIA_FAILED: multiple browser UI roots; use the screenshot instead' }
       $browserRoot = $child
     }
-    $child = $walker.GetNextSibling($child)
+    $child = $script:Uia.Next($child)
   }
   if ($null -ne $child -or $null -eq $browserRoot) {
     throw 'UIA_FAILED: current browser UI root is unavailable; use the screenshot instead'
@@ -660,7 +669,11 @@ function Remember-UiSnapshot([int64]$id, $root, $elements) {
   $byRuntimeKey = @{}
   foreach ($element in $elements) {
     $key = Ui-RuntimeKey $element
-    if ($key -and -not $byRuntimeKey.ContainsKey($key)) { $byRuntimeKey[$key] = $element }
+    # A repeated provider ID cannot distinguish the two captured controls.
+    if ($key) {
+      if ($byRuntimeKey.ContainsKey($key)) { $byRuntimeKey[$key] = $null }
+      else { $byRuntimeKey[$key] = $element }
+    }
   }
   $snapshotKey = "s$snapshotId"
   $script:UiSnapshots[$snapshotKey] = @{
@@ -695,17 +708,16 @@ function Resolve-UiElement([int64]$id, [int]$snapshotId, [string]$runtimeKey) {
     }
     # Reading Current is the liveness check. The element object itself is the cached handle;
     # never rescan by RuntimeId, because Microsoft permits RuntimeId reuse over time.
-    $null = $element.Current.IsEnabled
+    $null = $script:Uia.Enabled($element)
     if ((Ui-RuntimeKey $element) -ne $runtimeKey) {
       throw "STALE_UI_REF: the cached element identity changed"
     }
     # A live legacy provider is not proof that its old tab is still displayed.
     # Revalidate membership in the same current UI root before semantic input.
     $parent = $element
-    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
     for ($depth = 0; $depth -le 64 -and $null -ne $parent; $depth++) {
       if ((Ui-RuntimeKey $parent) -eq [string]$snapshot.rootRuntimeKey) { return $element }
-      $parent = $walker.GetParent($parent)
+      $parent = $script:Uia.Parent($parent)
     }
     throw 'STALE_UI_REF: the element is no longer in the observed window UI; observe again'
   } catch {
@@ -717,69 +729,68 @@ function Resolve-UiElement([int64]$id, [int]$snapshotId, [string]$runtimeKey) {
 
 $script:UiActionNames = @('invoke','toggle','select','expand','collapse','focus','scroll_up','scroll_down','scroll_left','scroll_right','scroll_into_view')
 
-function Get-UiActions($element, $current) {
+$script:PatternIds = @{
+  Invoke = [System.Windows.Automation.InvokePattern]::Pattern.Id
+  Toggle = [System.Windows.Automation.TogglePattern]::Pattern.Id
+  SelectionItem = [System.Windows.Automation.SelectionItemPattern]::Pattern.Id
+  ExpandCollapse = [System.Windows.Automation.ExpandCollapsePattern]::Pattern.Id
+  Scroll = [System.Windows.Automation.ScrollPattern]::Pattern.Id
+  ScrollItem = [System.Windows.Automation.ScrollItemPattern]::Pattern.Id
+}
+$script:ActionPropertyIds = @{
+  invoke = [System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty.Id
+  toggle = [System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty.Id
+  select = [System.Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty.Id
+  scroll_into_view = [System.Windows.Automation.AutomationElement]::IsScrollItemPatternAvailableProperty.Id
+  focus = [System.Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty.Id
+}
+
+function Get-UiActions($element, $expandState) {
   $actions = New-Object 'System.Collections.Generic.List[string]'
-  $supported = @($element.GetSupportedPatterns() | ForEach-Object { $_.Id })
-  if ($supported -contains [System.Windows.Automation.InvokePattern]::Pattern.Id) { $actions.Add('invoke') }
-  if ($supported -contains [System.Windows.Automation.TogglePattern]::Pattern.Id) { $actions.Add('toggle') }
-  if ($supported -contains [System.Windows.Automation.SelectionItemPattern]::Pattern.Id) { $actions.Add('select') }
-  if ($supported -contains [System.Windows.Automation.ExpandCollapsePattern]::Pattern.Id) {
-    $pattern = [System.Windows.Automation.ExpandCollapsePattern]$element.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    if ($pattern.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::LeafNode) {
-      $actions.Add('expand'); $actions.Add('collapse')
-    }
+  foreach ($name in @('invoke','toggle','select','scroll_into_view','focus')) {
+    if ($script:Uia.Cached($element, $script:ActionPropertyIds[$name])) { $actions.Add($name) }
   }
-  if ($supported -contains [System.Windows.Automation.ScrollPattern]::Pattern.Id) {
-    $pattern = [System.Windows.Automation.ScrollPattern]$element.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
-    if ($pattern.Current.VerticallyScrollable) { $actions.Add('scroll_up'); $actions.Add('scroll_down') }
-    if ($pattern.Current.HorizontallyScrollable) { $actions.Add('scroll_left'); $actions.Add('scroll_right') }
+  if ($null -ne $expandState -and $expandState -ne [int][System.Windows.Automation.ExpandCollapseState]::LeafNode) {
+    $actions.Add('expand'); $actions.Add('collapse')
   }
-  if ($supported -contains [System.Windows.Automation.ScrollItemPattern]::Pattern.Id) { $actions.Add('scroll_into_view') }
-  if ($current.IsKeyboardFocusable) { $actions.Add('focus') }
+  if ($script:Uia.Cached($element, [System.Windows.Automation.ScrollPattern]::VerticallyScrollableProperty.Id)) {
+    $actions.Add('scroll_up'); $actions.Add('scroll_down')
+  }
+  if ($script:Uia.Cached($element, [System.Windows.Automation.ScrollPattern]::HorizontallyScrollableProperty.Id)) {
+    $actions.Add('scroll_left'); $actions.Add('scroll_right')
+  }
   return @($actions.ToArray())
 }
 
 function Invoke-UiAction($element, [string]$action) {
-  # Explicit semantic actions never degrade to a click at guessed coordinates.
-  $patternId = switch ($action) {
-    'invoke' { [System.Windows.Automation.InvokePattern]::Pattern }
-    'toggle' { [System.Windows.Automation.TogglePattern]::Pattern }
-    'select' { [System.Windows.Automation.SelectionItemPattern]::Pattern }
-    { $_ -in @('expand','collapse') } { [System.Windows.Automation.ExpandCollapsePattern]::Pattern }
-    { $_ -in @('scroll_up','scroll_down','scroll_left','scroll_right') } { [System.Windows.Automation.ScrollPattern]::Pattern }
-    'scroll_into_view' { [System.Windows.Automation.ScrollItemPattern]::Pattern }
-    'focus' { $null }
-    default { throw "BAD_ACTION: unsupported UI element action $action" }
-  }
   if ($action -eq 'focus') {
-    if (-not $element.Current.IsKeyboardFocusable) { throw 'UI_ACTION_UNSUPPORTED: element is not keyboard focusable' }
-    $element.SetFocus()
+    if (!$script:Uia.Call('Element', $element, 'get_CurrentIsKeyboardFocusable')) { throw 'UI_ACTION_UNSUPPORTED: element is not keyboard focusable' }
+    $null = $script:Uia.Call('Element', $element, 'SetFocus')
     return
   }
-  $pattern = $null
-  if (-not $element.TryGetCurrentPattern($patternId, [ref]$pattern)) {
-    throw "UI_ACTION_UNSUPPORTED: element does not currently support $action"
+  $kind = switch ($action) {
+    'invoke' { 'Invoke' }; 'toggle' { 'Toggle' }; 'select' { 'SelectionItem' }
+    { $_ -in @('expand','collapse') } { 'ExpandCollapse' }
+    { $_ -in @('scroll_up','scroll_down','scroll_left','scroll_right') } { 'Scroll' }
+    'scroll_into_view' { 'ScrollItem' }
+    default { throw "BAD_ACTION: unsupported UI element action $action" }
   }
-  switch ($action) {
-    'invoke' { ([System.Windows.Automation.InvokePattern]$pattern).Invoke() }
-    'toggle' { ([System.Windows.Automation.TogglePattern]$pattern).Toggle() }
-    'select' { ([System.Windows.Automation.SelectionItemPattern]$pattern).Select() }
-    'expand' { ([System.Windows.Automation.ExpandCollapsePattern]$pattern).Expand() }
-    'collapse' { ([System.Windows.Automation.ExpandCollapsePattern]$pattern).Collapse() }
-    'scroll_into_view' { ([System.Windows.Automation.ScrollItemPattern]$pattern).ScrollIntoView() }
-    { $_ -in @('scroll_up','scroll_down','scroll_left','scroll_right') } {
-      $scroll = [System.Windows.Automation.ScrollPattern]$pattern
-      $horizontal = [System.Windows.Automation.ScrollAmount]::NoAmount
-      $vertical = [System.Windows.Automation.ScrollAmount]::NoAmount
-      if ($action -in @('scroll_up','scroll_down')) {
-        if (-not $scroll.Current.VerticallyScrollable) { throw 'UI_ACTION_UNSUPPORTED: element is not vertically scrollable' }
-        $vertical = if ($action -eq 'scroll_up') { [System.Windows.Automation.ScrollAmount]::LargeDecrement } else { [System.Windows.Automation.ScrollAmount]::LargeIncrement }
-      } else {
-        if (-not $scroll.Current.HorizontallyScrollable) { throw 'UI_ACTION_UNSUPPORTED: element is not horizontally scrollable' }
-        $horizontal = if ($action -eq 'scroll_left') { [System.Windows.Automation.ScrollAmount]::LargeDecrement } else { [System.Windows.Automation.ScrollAmount]::LargeIncrement }
-      }
-      $scroll.Scroll($horizontal, $vertical)
+  $pattern = $script:Uia.Pattern($element, $script:PatternIds[$kind])
+  if ($null -eq $pattern) { throw "UI_ACTION_UNSUPPORTED: element does not currently support $action" }
+  if ($kind -eq 'Scroll') {
+    $horizontal = [System.Windows.Automation.ScrollAmount]::NoAmount
+    $vertical = [System.Windows.Automation.ScrollAmount]::NoAmount
+    if ($action -in @('scroll_up','scroll_down')) {
+      if (!$script:Uia.Call('ScrollPattern',$pattern,'get_CurrentVerticallyScrollable')) { throw 'UI_ACTION_UNSUPPORTED: element is not vertically scrollable' }
+      $vertical = if ($action -eq 'scroll_up') { [System.Windows.Automation.ScrollAmount]::LargeDecrement } else { [System.Windows.Automation.ScrollAmount]::LargeIncrement }
+    } else {
+      if (!$script:Uia.Call('ScrollPattern',$pattern,'get_CurrentHorizontallyScrollable')) { throw 'UI_ACTION_UNSUPPORTED: element is not horizontally scrollable' }
+      $horizontal = if ($action -eq 'scroll_left') { [System.Windows.Automation.ScrollAmount]::LargeDecrement } else { [System.Windows.Automation.ScrollAmount]::LargeIncrement }
     }
+    $script:Uia.Scroll($pattern, [int]$horizontal, [int]$vertical)
+  } else {
+    $method = @{ invoke='Invoke'; toggle='Toggle'; select='Select'; expand='Expand'; collapse='Collapse'; scroll_into_view='ScrollIntoView' }[$action]
+    $null = $script:Uia.Call($kind + 'Pattern', $pattern, $method)
   }
 }
 
@@ -798,44 +809,40 @@ function Act-UiElement($request) {
   $id = [int64]$request.id
   Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
   $element = Resolve-UiElement $id ([int]$request.snapshotId) ([string]$request.runtimeKey)
-  if (-not $element.Current.IsEnabled) { throw "UI_ELEMENT_DISABLED: the referenced element is disabled" }
+  if (-not $script:Uia.Enabled($element)) { throw "UI_ELEMENT_DISABLED: the referenced element is disabled" }
   if ($action -eq 'set_value') {
-    $pattern = $null
-    if (-not $element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-      throw "UI_VALUE_UNSUPPORTED: the referenced element does not expose ValuePattern"
-    }
-    $value = [System.Windows.Automation.ValuePattern]$pattern
-    if ($value.Current.IsReadOnly) { throw "UI_VALUE_READONLY: the referenced element is read-only" }
+    $value = $script:Uia.Pattern($element, [System.Windows.Automation.ValuePattern]::Pattern.Id)
+    if ($null -eq $value) { throw 'UI_VALUE_UNSUPPORTED: the referenced element does not expose ValuePattern' }
+    if ($script:Uia.Call('ValuePattern', $value, 'get_CurrentIsReadOnly')) { throw 'UI_VALUE_READONLY: the referenced element is read-only' }
     Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
-    $value.SetValue([string]$request.value)
+    $null = $script:Uia.Call('ValuePattern', $value, 'SetValue', [string]$request.value)
     $route = 'uia'
   } elseif ($action -eq 'click') {
     $button = if ($request.button) { [string]$request.button } else { 'left' }
     $count = Get-RequestedClickCount $request
     if ($button -notin @('left','right','middle') -or $count -lt 1 -or $count -gt 3) { throw 'BAD_ACTION: unsupported click button or count' }
-    $semanticClick = $button -eq 'left' -and $count -eq 1
-    $pattern = $null
-    if ($semanticClick -and $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
-      ([System.Windows.Automation.InvokePattern]$pattern).Invoke()
-      $route = 'uia'
-    } elseif ($semanticClick -and $element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
-      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
-      ([System.Windows.Automation.TogglePattern]$pattern).Toggle()
-      $route = 'uia'
-    } elseif ($semanticClick -and $element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
-      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
-      ([System.Windows.Automation.SelectionItemPattern]$pattern).Select()
-      $route = 'uia'
-    } else {
-      # A semantic control without InvokePattern has to fall back to physical input. Make
+    $route = $null
+    if ($button -eq 'left' -and $count -eq 1) {
+      foreach ($kind in @('Invoke', 'Toggle', 'SelectionItem')) {
+        $pattern = $script:Uia.Pattern($element, $script:PatternIds[$kind])
+        if ($null -eq $pattern) { continue }
+        Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
+        $method = if ($kind -eq 'SelectionItem') { 'Select' } else { $kind }
+        $null = $script:Uia.Call($kind + 'Pattern', $pattern, $method)
+        $route = 'uia'
+        break
+      }
+    }
+    if (!$route) {
+      if ($request.semanticOnly) { throw 'BACKGROUND_UNAVAILABLE: this control cannot handle the requested click through UI Automation.' }
+      # A legacy indexed click can fall back to physical input. Make
       # that last resort explicit and safe: the referenced window, not an overlay at the
       # same desktop coordinates, must be foreground before the pointer goes down.
       Assert-Focused $id
-      $r = $element.Current.BoundingRectangle
-      if ($r.Width -le 0 -or $r.Height -le 0) { throw "UI_ELEMENT_OFFSCREEN: the referenced element has no clickable bounds" }
+      $r = $script:Uia.Call('Element',$element,'get_CurrentBoundingRectangle')
+      if ($r.right -le $r.left -or $r.bottom -le $r.top) { throw "UI_ELEMENT_OFFSCREEN: the referenced element has no clickable bounds" }
       Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
-      [Clf]::Click([int][Math]::Round($r.X + $r.Width / 2), [int][Math]::Round($r.Y + $r.Height / 2), $button, $count)
+      [Clf]::Click([int][Math]::Round(($r.left + [double]$r.right) / 2), [int][Math]::Round(($r.top + [double]$r.bottom) / 2), $button, $count)
       $route = 'sendinput'
     }
   } else {
@@ -843,7 +850,13 @@ function Act-UiElement($request) {
     Invoke-UiAction $element $action
     $route = 'uia'
   }
-  return @{ runtimeKey = (Ui-RuntimeKey $element); name = [string]$element.Current.Name; route = $route }
+  # Invoke can destroy the control. Once dispatched, the receipt only needs its route.
+  $result = @{ route = $route }
+  if ($request.op -eq 'act_ui') {
+    $result.runtimeKey = $request.runtimeKey
+    try { $result.name = [string]$script:Uia.Call('Element',$element,'get_CurrentName') } catch { }
+  }
+  return $result
 }
 
 function Find-UiElements($request) {
@@ -863,47 +876,49 @@ function Find-UiElements($request) {
   $visited = 0
   $documentText = $null
   $selectedText = $null
+  $selectionUnavailable = $false
   $focusedElement = $null
   $textPattern = $null
   $textPriority = 0
-  $browserDocument = $root.Current.ClassName -eq 'BrowserRootView'
+  $browserDocument = $script:Uia.ClassName($root) -eq 'BrowserRootView'
   $depthLimited = $false
   try {
     # ControlView avoids the enormous raw Chromium implementation tree. TreeWalker lets the
     # limit bound traversal work as well as output; FindAll(Descendants) materialised the full
     # tree before maxResults could stop it. CacheRequest fetches the projection properties in
     # bulk rather than paying one cross-process provider call for every Current field.
-    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-    $cache = New-Object System.Windows.Automation.CacheRequest
-    $cache.TreeScope = [System.Windows.Automation.TreeScope]::Element
-    $cache.Add([System.Windows.Automation.AutomationElement]::NameProperty)
-    $cache.Add([System.Windows.Automation.AutomationElement]::AutomationIdProperty)
-    $cache.Add([System.Windows.Automation.AutomationElement]::ControlTypeProperty)
-    $cache.Add([System.Windows.Automation.AutomationElement]::IsEnabledProperty)
-    $cache.Add([System.Windows.Automation.AutomationElement]::IsOffscreenProperty)
-    $cache.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty)
-    $cache.Add([System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty)
-    $cache.Add([System.Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty)
-    $cache.Add([System.Windows.Automation.AutomationElement]::IsPasswordProperty)
-    $cache.Add([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty)
+    $cache = $script:Uia.Cache(@(
+      [System.Windows.Automation.AutomationElement]::NameProperty.Id
+      [System.Windows.Automation.AutomationElement]::AutomationIdProperty.Id
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty.Id
+      [System.Windows.Automation.AutomationElement]::IsEnabledProperty.Id
+      [System.Windows.Automation.AutomationElement]::IsOffscreenProperty.Id
+      [System.Windows.Automation.AutomationElement]::BoundingRectangleProperty.Id
+      [System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty.Id
+      [System.Windows.Automation.AutomationElement]::IsPasswordProperty.Id
+      [System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty.Id
+      [System.Windows.Automation.TogglePattern]::ToggleStateProperty.Id
+      [System.Windows.Automation.ExpandCollapsePattern]::ExpandCollapseStateProperty.Id
+      [System.Windows.Automation.ScrollPattern]::VerticallyScrollableProperty.Id
+      [System.Windows.Automation.ScrollPattern]::HorizontallyScrollableProperty.Id
+    ) + @($script:ActionPropertyIds.Values))
     $stack = New-Object System.Collections.Stack
-    $element = $walker.GetFirstChild($root, $cache)
+    $element = $script:Uia.FirstCached($root, $cache)
     $depth = 1
     while ($null -ne $element -and $found.Count -lt $limit -and $visited -lt $visitLimit) {
       $visited += 1
       try {
-        $current = $element.Cached
-        $name = [string]$current.Name
-        $automationId = [string]$current.AutomationId
-        $control = [string]$current.ControlType.ProgrammaticName
-        if ($control.StartsWith('ControlType.')) { $control = $control.Substring(12) }
+        $name = [string]$script:Uia.Cached($element,[System.Windows.Automation.AutomationElement]::NameProperty.Id)
+        $automationId = [string]$script:Uia.Cached($element,[System.Windows.Automation.AutomationElement]::AutomationIdProperty.Id)
+        $controlId = $script:Uia.Cached($element,[System.Windows.Automation.AutomationElement]::ControlTypeProperty.Id)
+        $control = [System.Windows.Automation.ControlType]::LookupById($controlId).ProgrammaticName -replace '^ControlType\.', ''
         $matches = (-not $query -or $name.ToLowerInvariant().Contains($query) -or $automationId.ToLowerInvariant().Contains($query))
         $matches = $matches -and (-not $role -or $control.ToLowerInvariant().Contains($role))
         if ($matches) {
-          $r = $current.BoundingRectangle
-          $hasBounds = $r.Width -gt 0 -and $r.Height -gt 0 -and -not [double]::IsInfinity($r.X) -and -not [double]::IsInfinity($r.Y)
-          $availableActions = @()
-          try { $availableActions = @(Get-UiActions $element $current) } catch { }
+          $r = $script:Uia.Call('Element',$element,'get_CachedBoundingRectangle')
+          $hasBounds = $r.right -gt $r.left -and $r.bottom -gt $r.top
+          $expandState = $script:Uia.Cached($element,[System.Windows.Automation.ExpandCollapsePattern]::ExpandCollapseStateProperty.Id)
+          $availableActions = @(Get-UiActions $element $expandState)
           # UIA Invoke/Toggle/Select/Scroll can work without a drawable rectangle,
           # for example in minimized windows or virtualized lists. Retain their
           # exact semantic identity; zero bounds never authorize a physical click.
@@ -914,37 +929,38 @@ function Find-UiElements($request) {
               name = $name
               role = $control
               automationId = $automationId
-              enabled = [bool]$current.IsEnabled
-              offscreen = [bool]$current.IsOffscreen
-              focused = [bool]$current.HasKeyboardFocus
+              enabled = [bool]$script:Uia.Cached($element,[System.Windows.Automation.AutomationElement]::IsEnabledProperty.Id)
+              offscreen = [bool]$script:Uia.Cached($element,[System.Windows.Automation.AutomationElement]::IsOffscreenProperty.Id)
+              focused = [bool]$script:Uia.Cached($element,[System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty.Id)
               depth = $depth
               actions = $availableActions
               bounds = if ($hasBounds) { @{
-                x = [int][Math]::Round($r.X); y = [int][Math]::Round($r.Y)
-                width = [int][Math]::Round($r.Width); height = [int][Math]::Round($r.Height)
+                x = $r.left; y = $r.top
+                width = $r.right - $r.left; height = $r.bottom - $r.top
               } } else { @{ x = 0; y = 0; width = 0; height = 0 } }
             }
-            try {
-              $selected = $element.GetCachedPropertyValue([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty, $true)
-              if ($selected -is [bool]) { $entry.selected = $selected }
-            } catch { }
-            if ($current.HasKeyboardFocus) { $focusedElement = $runtimeKey }
+            $selected = $script:Uia.Cached($element,[System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty.Id)
+            if ($selected -is [bool]) { $entry.selected = $selected }
+            $toggle = $script:Uia.Cached($element,[System.Windows.Automation.TogglePattern]::ToggleStateProperty.Id)
+            if ($null -ne $toggle) { $entry.toggleState = ([System.Windows.Automation.ToggleState]$toggle).ToString() }
+            if ($null -ne $expandState) { $entry.expandCollapseState = ([System.Windows.Automation.ExpandCollapseState]$expandState).ToString() }
+            if ($entry.focused) { $focusedElement = $runtimeKey }
             $found += $entry
             $handles.Add($element)
             # Select within this traversal, then read just one provider. Browser
             # toolbar editors precede the page and must never become document_text.
             # Native editors remain useful when no Document provider is observed.
-            $priority = if (-not $hasBounds -or $current.IsPassword) { 0 }
+            $priority = if (-not $hasBounds -or $script:Uia.Cached($element,[System.Windows.Automation.AutomationElement]::IsPasswordProperty.Id)) { 0 }
               elseif ($control -eq 'Document') { 3 }
               elseif ($browserDocument) { 0 }
-              elseif ($current.HasKeyboardFocus) { 2 }
+              elseif ($entry.focused) { 2 }
               elseif ($control -eq 'Edit') { 1 }
               else { 0 }
             if ($priority -gt $textPriority) {
               try {
-                $candidate = $null
-                if ($element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$candidate)) {
-                  $textPattern = [System.Windows.Automation.TextPattern]$candidate
+                $candidate = $script:Uia.Pattern($element, [System.Windows.Automation.TextPattern]::Pattern.Id)
+                if ($null -ne $candidate) {
+                  $textPattern = $candidate
                   $textPriority = $priority
                 }
               } catch { }
@@ -954,10 +970,10 @@ function Find-UiElements($request) {
       } catch { }
 
       $sibling = $null
-      try { $sibling = $walker.GetNextSibling($element, $cache) } catch { }
+      try { $sibling = $script:Uia.NextCached($element, $cache) } catch { }
       if ($null -ne $sibling) { $stack.Push(@{ element = $sibling; depth = $depth }) }
       $child = $null
-      if ($depth -lt 64) { try { $child = $walker.GetFirstChild($element, $cache) } catch { } } else { $depthLimited = $true }
+      if ($depth -lt 64) { try { $child = $script:Uia.FirstCached($element, $cache) } catch { } } else { $depthLimited = $true }
       if ($null -ne $child) {
         $element = $child
         $depth += 1
@@ -973,19 +989,24 @@ function Find-UiElements($request) {
     throw "UIA_FAILED: $($_.Exception.Message)"
   }
   if ($null -ne $textPattern) {
+    $budget = 8000
     try {
-      $budget = 8000
       $selection = New-Object System.Text.StringBuilder
-      $ranges = @($textPattern.GetSelection())
-      foreach ($range in ($ranges | Select-Object -First 4)) {
-        $remaining = [Math]::Min(2000 - $selection.Length, $budget)
+      $ranges = $script:Uia.Call('TextPattern',$textPattern,'GetSelection')
+      $count = [Math]::Min(4, [int]$script:Uia.Call('TextRangeArray',$ranges,'get_Length'))
+      for ($i = 0; $i -lt $count; $i++) {
+        $remaining = 2000 - $selection.Length
         if ($remaining -le 0) { break }
-        $part = $range.GetText($remaining)
+        $range = $script:Uia.Call('TextRangeArray',$ranges,'GetElement',$i)
+        $part = $script:Uia.Call('TextRange',$range,'GetText',$remaining)
         $null = $selection.Append($part)
-        $budget -= $part.Length
       }
       $selectedText = $selection.ToString()
-      $documentText = $textPattern.DocumentRange.GetText($budget)
+      $budget -= $selection.Length
+    } catch { $selectionUnavailable = $true }
+    try {
+      $range = $script:Uia.Call('TextPattern',$textPattern,'get_DocumentRange')
+      $documentText = $script:Uia.Call('TextRange',$range,'GetText',$budget)
     } catch { }
   }
   $snapshotId = Remember-UiSnapshot $id $root $handles
@@ -997,6 +1018,7 @@ function Find-UiElements($request) {
     truncated = ($null -ne $element -or $stack.Count -gt 0 -or $depthLimited)
     document_text = $documentText
     selected_text = $selectedText
+    selection_unavailable = $selectionUnavailable
     focused_element = $focusedElement
   }
 }
@@ -1126,7 +1148,8 @@ function Handle-Request($request) {
       # Touch both Win32 and UIA without reading pixels or changing focus. Connector startup
       # can pay Add-Type and provider initialization before the first model-facing action.
       $null = [Clf]::ForegroundId()
-      $null = [System.Windows.Automation.AutomationElement]::RootElement.Current.ProcessId
+      Initialize-UiAutomation
+      $null = $script:Uia.Root()
       $result.ready = $true
     }
     'cursor' {
@@ -1158,6 +1181,7 @@ function Handle-Request($request) {
       $result.truncated = $ui.truncated
       $result.document_text = $ui.document_text
       $result.selected_text = $ui.selected_text
+      $result.selection_unavailable = $ui.selection_unavailable
       $result.focused_element = $ui.focused_element
     }
     'act_ui' {
@@ -1207,6 +1231,7 @@ function Handle-Request($request) {
           $result.truncated = $ui.truncated
           $result.document_text = $ui.document_text
           $result.selected_text = $ui.selected_text
+          $result.selection_unavailable = $ui.selection_unavailable
           $result.focused_element = $ui.focused_element
         } catch {
           # Accessibility is optional observation metadata. Preserve successful pixels
@@ -1267,7 +1292,7 @@ function Handle-Request($request) {
           Assert-InputOwner $actionTarget $request.ownerWindow $request.targetApp $request.ownerApp
           switch ($a.type) {
             'click_ui' {
-              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = 'click'; button = $a.button; count = (Get-RequestedClickCount $a); ownerWindow = $request.ownerWindow; targetApp = $request.targetApp; ownerApp = $request.ownerApp }
+              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = 'click'; button = $a.button; count = (Get-RequestedClickCount $a); semanticOnly = $a.semanticOnly; ownerWindow = $request.ownerWindow; targetApp = $request.targetApp; ownerApp = $request.ownerApp }
               $routes += $ui.route
             }
             'set_value_ui' {

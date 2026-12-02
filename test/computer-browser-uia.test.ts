@@ -9,9 +9,7 @@ describe.runIf(process.platform === 'win32')('Windows browser UI provider owners
   it('selects the current browser provider, rejects old-tab refs and fails closed on missing or ambiguous roots', () => {
     // Execute the production selection/snapshot/resolution functions. Only the
     // UIA tree boundary is replaced; no user window is activated or modified.
-    const functions = HELPER_SCRIPT.slice(HELPER_SCRIPT.indexOf('function Ui-RuntimeKey('), HELPER_SCRIPT.indexOf('$script:UiActionNames ='))
-      .replaceAll('[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$id)', '(Get-TestRoot $id)')
-      .replaceAll('[System.Windows.Automation.TreeWalker]::ControlViewWalker', '$script:walker');
+    const functions = HELPER_SCRIPT.slice(HELPER_SCRIPT.indexOf('function Ui-RuntimeKey('), HELPER_SCRIPT.indexOf('$script:UiActionNames ='));
     const script = String.raw`
 $ErrorActionPreference='Stop'
 function Node([int]$key,[string]$class) {
@@ -24,16 +22,20 @@ function Children($parent,$children) {
  foreach($child in $children){$child.parent=$parent}
 }
 $script:walker=[pscustomobject]@{visits=0}
-$script:walker | Add-Member ScriptMethod GetFirstChild { param($node); $this.visits++; if($node.children.Count){return $node.children[0]}; return $null }
-$script:walker | Add-Member ScriptMethod GetNextSibling {
+$script:Uia = $script:walker
+$script:Uia | Add-Member ScriptMethod ClassName { param($node); return $node.Current.ClassName }
+$script:Uia | Add-Member ScriptMethod Enabled { param($node); return $node.Current.IsEnabled }
+$script:Uia | Add-Member ScriptMethod RuntimeId { param($node); return $node.GetRuntimeId() }
+$script:Uia | Add-Member ScriptMethod Window { param($id); return $script:root }
+$script:walker | Add-Member ScriptMethod First { param($node); $this.visits++; if($node.children.Count){return $node.children[0]}; return $null }
+$script:walker | Add-Member ScriptMethod Next {
  param($node); $this.visits++
  if($null -eq $node.parent){return $null}
  $siblings=$node.parent.children
  for($i=0;$i -lt $siblings.Count-1;$i++){if([object]::ReferenceEquals($siblings[$i],$node)){return $siblings[$i+1]}}
  return $null
 }
-$script:walker | Add-Member ScriptMethod GetParent { param($node); $this.visits++; return $node.parent }
-function Get-TestRoot($id){return $script:root}
+$script:walker | Add-Member ScriptMethod Parent { param($node); $this.visits++; return $node.parent }
 function Get-WindowRow($id){if($script:missingWindow){return $null}; return @{process=$script:processName}}
 function Reject($action,[string]$pattern){
  try {& $action; throw "expected rejection matching $pattern"} catch {if($_.Exception.Message -like 'expected rejection*' -or $_.Exception.Message -notmatch $pattern){throw}}
@@ -51,6 +53,8 @@ Children $currentDocument @($button)
 if(-not [object]::ReferenceEquals((Get-UiRoot 1),$browser)){throw 'old visible legacy document won browser selection'}
 $snapshot=Remember-UiSnapshot 1 (Get-UiRoot 1) @($button)
 if(-not [object]::ReferenceEquals((Resolve-UiElement 1 $snapshot '5'),$button)){throw 'current element was rejected'}
+$duplicate=Remember-UiSnapshot 1 (Get-UiRoot 1) @($button,(Node 5 'Button'))
+Reject {Resolve-UiElement 1 $duplicate '5'} 'UI_ELEMENT_GONE'
 # The old provider remains live after a tab switch and its flags still look usable.
 Children $oldDocument @($currentDocument)
 Children $browser @((Node 6 'Document'))

@@ -70,15 +70,15 @@ const DESCRIPTIONS: Record<string, string> = {
   get_window: 'Resolve a returned window by id and optional app identity.',
   list_apps: 'List installed and running Windows apps with their exact owned windows.',
   launch_app: 'Launch an observed app id or explicit .exe path/name, without command arguments. Observe its window afterward.',
-  get_window_state: 'Observe without activation. Images default on; include_text adds controls. query matches name/automation id; role filters type; max_elements limits matches. Search implies text. include_screenshot:false skips pixels. Use returned image coordinates.',
-  click: 'Click image-pixel x/y in the selected screenshot or current element_index; supports mouse_button and click_count. Omit screenshotId for the main image. Refresh state after input.',
+  get_window_state: 'Observe without activation. include_text adds controls, element tokens and observed toggle/expand states. query matches name/automation id, role filters type, max_elements limits results. Search implies text. include_screenshot:false skips pixels.',
+  click: 'Use element_token for a background left click. Index and x/y clicks may use the physical mouse. Reobserve after input.',
   press_key: 'Press a keysym-style key or chord (Control_L+s) in the exact window. The plus key accepts plus, + or Control_L++. Automatically activates its target.',
   type_text: 'Type literal text in the exact window. Multiline text uses clipboard paste and the existing clipboard-write permission.',
   scroll: 'Scroll by horizontal/vertical wheel deltas at image-pixel x/y in the selected screenshot; positive Y scrolls down.',
-  set_value: 'Replace the value of an indexed editable control from the latest accessibility state.',
+  set_value: 'Replace the value of an editable control using its element_token from the latest accessibility tree. element_index is also accepted.',
   drag: 'Drag smoothly between two image-pixel coordinates in the selected screenshot, then release.',
-  perform_secondary_action: 'Perform an advertised accessibility action on an element_index; action labels are case-insensitive.',
-  activate_window: 'Activate an exact returned window. Input methods already activate their target automatically. This consumes prior observation indexes and coordinates; get_window_state again before using them.'
+  perform_secondary_action: 'Perform an advertised accessibility action using its element_token or element_index. Labels are case-insensitive. Raise requests keyboard focus.',
+  activate_window: 'Activate an exact returned window. Physical input already activates its target. Refresh observation after activation before using tokens, indexes or coordinates.'
 };
 
 function desktopResult(method: string, value: unknown): ToolResult {
@@ -141,11 +141,16 @@ function nativeFailure(error: unknown): ToolResult | null {
     case 'STALE_REF':
     case 'STALE_UI_REF':
     case 'STALE_UI_SNAPSHOT':
+    case 'STALE_ELEMENT_TOKEN':
+    case 'UI_ELEMENT_GONE':
     case 'UNKNOWN_UI_REF':
-      recovery = 'Call get_window_state on the current target and inspect the result. Choose fresh screenshot coordinates or indexes from include_text:true; the previous observation no longer authorizes input.';
+      recovery = 'Call get_window_state on the current target. Pick the element_token from the fresh include_text:true tree, or coordinates from the new screenshot.';
       break;
     case 'ELEMENT_NOT_FOUND':
-      recovery = 'Use get_window_state with include_text:true and query (control name or automation id) or role to locate the control beyond a truncated tree. Use an index from that new result.';
+      recovery = 'Use get_window_state with include_text:true and query (control name or automation id) or role to locate the control beyond a truncated tree. Use its new element_token.';
+      break;
+    case 'BACKGROUND_UNAVAILABLE':
+      recovery = 'Inspect get_window_state with include_text:true for an advertised action on the intended control. For a browser page use browser_snapshot. Keep background-only tasks on background routes.';
       break;
     case 'UIA_FAILED':
       recovery = 'Use get_window_state({window,include_text:false}) to inspect the target pixels. An unavailable accessibility provider does not imply screenshots or other tools are disabled.';

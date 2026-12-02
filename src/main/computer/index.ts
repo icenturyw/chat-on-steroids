@@ -14,6 +14,7 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -114,6 +115,8 @@ export interface UiElementInfo {
   depth?: number;
   focused?: boolean;
   selected?: boolean;
+  toggleState?: 'Off' | 'On' | 'Indeterminate';
+  expandCollapseState?: 'Collapsed' | 'Expanded' | 'PartiallyExpanded' | 'LeafNode';
 }
 
 export type UiActionName = 'invoke' | 'toggle' | 'select' | 'expand' | 'collapse' | 'focus'
@@ -124,6 +127,7 @@ export interface DesktopApp { id: string; displayName: string; isRunning?: boole
 export interface AccessibilityContext {
   documentText?: string;
   selectedText?: string;
+  selectionUnavailable?: true;
   focusedElement?: string;
 }
 
@@ -175,7 +179,7 @@ export interface VerificationResult {
 }
 
 export type Action =
-  | { type: 'click_ref'; ref: string; button?: string; count?: number }
+  | { type: 'click_ref'; ref: string; button?: string; count?: number; semanticOnly?: true }
   | { type: 'set_value'; ref: string; text: string }
   | { type: 'ui_action'; ref: string; action: UiActionName }
   | { type: 'launch_app'; app: string }
@@ -234,7 +238,9 @@ let helperStarting: Promise<HelperRuntime> | null = null;
 let macOSAddonRuntime: MacOSAddonRuntime | null = null;
 let macOSAddonStarting: Promise<MacOSAddonRuntime> | null = null;
 let helperQueue: Promise<void> = Promise.resolve();
-let helperGeneration = 0;
+// Tokens can survive in a chat transcript after the app restarts. A fresh process
+// must not reissue the old helper's first snapshot and element identities.
+let helperGeneration = randomInt(1, 2 ** 48 - 1);
 let helperStopping = false;
 const helperRetirements = new Set<Promise<void>>();
 
@@ -1067,10 +1073,14 @@ async function findUiLocked(
       ...(Array.isArray(item['actions']) ? { actions: item['actions'] as UiActionName[] } : {}),
       ...(Number.isInteger(item['depth']) ? { depth: Math.min(50, Math.max(0, item['depth'])) } : {}),
       ...(typeof item['focused'] === 'boolean' ? { focused: item['focused'] } : {}),
-      ...(typeof item['selected'] === 'boolean' ? { selected: item['selected'] } : {})
+      ...(typeof item['selected'] === 'boolean' ? { selected: item['selected'] } : {}),
+      ...(['Off', 'On', 'Indeterminate'].includes(item.toggleState) ? { toggleState: item.toggleState } : {}),
+      ...(['Collapsed', 'Expanded', 'PartiallyExpanded', 'LeafNode'].includes(item.expandCollapseState)
+        ? { expandCollapseState: item.expandCollapseState } : {})
     };
   });
   const context: AccessibilityContext = {};
+  if (reply['selection_unavailable'] === true) context.selectionUnavailable = true;
   let textBudget = 8000;
   for (const [source, target] of [['document_text', 'documentText'], ['selected_text', 'selectedText']] as const) {
     if (typeof reply[source] !== 'string' || !reply[source]) continue;
@@ -1599,6 +1609,9 @@ async function actLocked(
   if (process.platform !== 'win32' && actions.some(action => action.type === 'paste' || action.type === 'launch_app' || action.type === 'ui_action')) {
     throw new ComputerError('ACTION_UNSUPPORTED: paste, launch_app and ui_action are currently Windows only.');
   }
+  if (process.platform !== 'win32' && actions.some(action => action.type === 'click_ref' && action.semanticOnly)) {
+    throw new ComputerError('BACKGROUND_UNAVAILABLE: semantic-only clicks require Windows UI Automation.');
+  }
   if (actions.some(action => action.type === 'paste') && opts.window === undefined) {
     throw new ComputerError('WINDOW_REQUIRED: paste needs an explicit target window.');
   }
@@ -1715,7 +1728,8 @@ async function actLocked(
           snapshotId: target.snapshotId,
           runtimeKey: target.runtimeKey,
           ...(action.button === undefined ? {} : { button: action.button }),
-          ...(action.count === undefined ? {} : { count: action.count })
+          ...(action.count === undefined ? {} : { count: action.count }),
+          ...(action.semanticOnly ? { semanticOnly: true } : {})
         };
       }
       case 'set_value': {

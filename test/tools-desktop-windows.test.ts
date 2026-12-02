@@ -212,6 +212,19 @@ describe('Windows Desktop public registrar', () => {
     expect(native.apis[0].get_window_state).not.toHaveBeenCalled();
   });
   it.each([
+    ['BACKGROUND_UNAVAILABLE', 'background'],
+    ['STALE_ELEMENT_TOKEN', 'element_token']
+  ])('returns actionable %s for a token click without retrying input', async (code, hint) => {
+    const api = surface();
+    await api.call('list_windows');
+    native.apis[0].click.mockRejectedValueOnce(new ComputerError(`PARTIAL_BATCH: completed_count=0 failed_index=0 routes=none. ${code}: fixture`));
+    const failure = await api.call('click', { window, element_token: 'g1_s1_e1' });
+    expect(failure.isError).toBe(true);
+    expect(failure.structuredContent.error).toMatchObject({ code, recovery: expect.stringContaining(hint) });
+    expect(native.apis[0].click).toHaveBeenCalledExactlyOnceWith({ window, element_token: 'g1_s1_e1' });
+    expect(native.apis[0].activate_window).not.toHaveBeenCalled();
+  });
+  it.each([
     ['CAPTURE_FAILED', 'include_screenshot:false'],
     ['WINDOW_NOT_FOUND', 'list_windows'],
     ['FOCUS_FAILED', 'list_windows'],

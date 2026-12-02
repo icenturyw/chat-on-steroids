@@ -62,16 +62,67 @@ describe('Windows Window2 interface', () => {
     result.related = [];
     result.window = { ...nativeWindow, state: 'foreground' };
     Object.assign(result, { uiTruncated: false });
-    expect(await api.get_window_state({ window, include_screenshot: false, include_text: true })).toMatchObject({ focused: true, accessibility: { truncated: false } });
+    result.accessibility = { documentText: 'Still readable', selectionUnavailable: true };
+    expect(await api.get_window_state({ window, include_screenshot: false, include_text: true })).toMatchObject({
+      focused: true, accessibility: { truncated: false, document_text: 'Still readable', selection_unavailable: true }
+    });
   });
   it('uses latest numeric UI indexes and advertised case-insensitive action labels', async () => {
     const { api, backend } = fixture();
     const state = await api.get_window_state({ window, include_text: true, include_screenshot: false });
-    expect(state.accessibility?.tree).toBe('0: CheckBox "Toggle" [Toggle, Raise]');
+    expect(state.accessibility?.tree).toBe('0: CheckBox "Toggle" [Toggle, Raise] element_token="ref-1"');
     expect(state.accessibility?.focused_element).toBe(state.accessibility?.tree);
     await expect(api.perform_secondary_action({ window, element_index: 0, action: 'Invoke' })).rejects.toThrow('ACTION_UNAVAILABLE');
     await api.perform_secondary_action({ window, element_index: 0, action: 'tOgGlE' });
     expect(backend.act).toHaveBeenLastCalledWith([{ type: 'ui_action', ref: 'ref-1', action: 'toggle' }], { window: 42, app: window.app });
+  });
+  it('keeps a token bound to the observed control when a filtered result reuses index zero', async () => {
+    const { api, result, backend } = fixture();
+    const other = createWindowsComputerApi(backend);
+    const target = { window, element_token: 'ref-1' };
+    result.elements[0]!.toggleState = 'Indeterminate';
+    const old = await api.get_window_state({ window, query: 'Toggle' });
+    expect(old.accessibility!.tree).toContain('[toggle=Indeterminate] element_token="ref-1"');
+    result.elements[0] = { ...result.elements[0]!, ref: 'ref-2', name: 'Menu', expandCollapseState: 'Expanded', toggleState: undefined };
+    await other.get_window_state({ window, query: 'Menu' });
+    await expect(other.click(target)).rejects.toThrow('STALE_ELEMENT_TOKEN');
+    const fresh = await api.get_window_state({ window, query: 'Menu' });
+    expect(fresh.accessibility!.tree).toContain('[expand=Expanded] element_token="ref-2"');
+    await expect(api.click(target)).rejects.toThrow('STALE_ELEMENT_TOKEN');
+    await expect(api.set_value({ ...target, value: 'old' })).rejects.toThrow('STALE_ELEMENT_TOKEN');
+    await expect(api.perform_secondary_action({ ...target, action: 'Raise' })).rejects.toThrow('STALE_ELEMENT_TOKEN');
+    expect(backend.act).not.toHaveBeenCalled();
+    await api.click({ window, element_token: 'ref-2' });
+    expect(backend.act).toHaveBeenCalledExactlyOnceWith([{ type: 'click_ref', ref: 'ref-2', button: 'left', count: 1, semanticOnly: true }], { window: 42, app: window.app });
+    await expect(api.click({ window, element_token: 'ref-2' })).rejects.toThrow('STALE_WINDOW_STATE');
+  });
+  it('accepts one observed target and refuses ambiguous or physical token clicks before input', async () => {
+    const { api, backend } = fixture();
+    const target = { window, element_token: 'ref-1' };
+    await api.get_window_state({ window, include_text: true });
+    for (const extras of [{ element_index: 0 }, { x: 1, y: 1 }, { screenshotId: 'frame-1' }]) {
+      await expect(api.click({ ...target, ...extras })).rejects.toThrow('INVALID_ARGUMENT');
+    }
+    await expect(api.click({ ...target, mouse_button: 'r' })).rejects.toThrow('BACKGROUND_UNAVAILABLE');
+    await expect(api.click({ ...target, click_count: 2 })).rejects.toThrow('BACKGROUND_UNAVAILABLE');
+    await expect(api.set_value({ window, value: 'ambiguous' })).rejects.toThrow('INVALID_ARGUMENT');
+    await expect(api.perform_secondary_action({ ...target, element_index: 0, action: 'Raise' })).rejects.toThrow('INVALID_ARGUMENT');
+    expect(backend.act).not.toHaveBeenCalled();
+    await api.set_value({ ...target, value: 'new' });
+    expect(backend.act).toHaveBeenLastCalledWith([{ type: 'set_value', ref: 'ref-1', text: 'new' }], { window: 42, app: window.app });
+    await api.get_window_state({ window, include_text: true });
+    await api.perform_secondary_action({ ...target, action: 'Toggle' });
+    expect(backend.act).toHaveBeenLastCalledWith([{ type: 'ui_action', ref: 'ref-1', action: 'toggle' }], { window: 42, app: window.app });
+  });
+  it('never grants token authority for screenshot-only reads or missing native identities', async () => {
+    const { api, result, backend } = fixture();
+    await api.get_window_state({ window });
+    await expect(api.click({ window, element_token: 'ref-1' })).rejects.toThrow('STALE_ELEMENT_TOKEN');
+    result.elements[0]!.ref = 'unavailable-12-1';
+    const state = await api.get_window_state({ window, include_text: true });
+    expect(state.accessibility!.tree).not.toContain('element_token');
+    await expect(api.click({ window, element_token: 'unavailable-12-1' })).rejects.toThrow('STALE_ELEMENT_TOKEN');
+    expect(backend.act).not.toHaveBeenCalled();
   });
   it('retains semantic controls with explicit screenshot failure and no stale pixel authority', async () => {
     const { api, result, backend } = fixture();

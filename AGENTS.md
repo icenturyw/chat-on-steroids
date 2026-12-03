@@ -928,6 +928,25 @@ for these calls, preserving its request-owned process/run-id and later-exact-pro
 It omits the recovery-check ETA because provisional placement cannot promise an identity
 recovery time. The strict/refused identity notice and its recovery instructions are unchanged.
 
+The MCP ingress recognizes Google Connected Apps' single `User-Agent: Google` as a reported
+client family. The Core card in Setup explains how to add its public HTTPS URL to Gemini.
+The Core server registers its file and terminal handlers with the same permission checks
+and with explicit tool annotations for Gemini. The family label grants no caller identity.
+Google's HTTP request ids have no ChatGPT page mate. Mixed Google and OpenAI session or
+workflow evidence is refused. Google calls appear as **Google MCP** in Activity and the
+Unattributed tool history. Google requests have no learned cwd. With multiple approved
+folders, a command needs its workdir and a patch needs full paths. A retained terminal
+returns a random `session_token` alongside the numeric process id in text and structured
+output. Gemini's `write_stdin` checks both using the existing process owner table. The
+table keeps the token digest and recorded history masks the token. ChatGPT's connection
+clocks, connector proof and schema refresh only accept their own traffic. The private-app
+HTTP handshake, shell invocation, process continuation and refusal paths are exercised by
+`test/mcp.test.ts`. On 2026-12-03 a signed-in Gemini web chat selected the existing Core
+connector and returned both an unpublished random file value and its PowerShell SHA-256.
+Both matched local measurements. The live Google MCP history recorded successful `read`
+and `exec_command` calls. The live check used the 2.1.58 development checkout before its final build.
+This backport targets the 2.1.51 source of the fork.
+
 After a local identity refusal, `kernel.ts` appends one **Identity recovered** notice to an
 eligible outer tool result once exact request/conversation/session proof is available. Refusal
 sites mark their result explicitly (`failIdentity` or `IdentityLostError`); arbitrary error

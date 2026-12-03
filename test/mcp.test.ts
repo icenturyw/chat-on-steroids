@@ -26,6 +26,7 @@ import { connectorName } from '../src/shared/connector-names.js';
 import { effectiveCapabilities, defaultConfig, getConfig } from '../src/main/config.js';
 import { EXEC_COMMAND_CMD_DESCRIPTION, LAUNCHES_WINDOWS_POWERSHELL_5, WINDOWS_SHELL_GUIDANCE } from '../src/main/codex/tool-specs.js';
 import { skillCatalogInstructions } from '../src/main/skills.js';
+import { getLog } from '../src/main/logger.js';
 import { lastRequestAt, selfTestHeaders, startMcpServer, tunnelProbeHeaders, type McpEndpoint } from '../src/main/mcp/server.js';
 import { lastToolCallAt, type ToolContext } from '../src/main/mcp/tools.js';
 import { publishPluginSurface, pluginRefreshStatuses, resetPluginRefreshForTests } from '../src/main/plugin-refresh.js';
@@ -33,10 +34,12 @@ import { friendlyError } from '../src/main/mcp/kernel.js';
 import { openAiConversationKey } from '../src/main/mcp/inbound.js';
 import { serverInstructions } from '../src/main/mcp/instructions.js';
 import { SURFACE_LIST, surfaceDefinition, type SurfaceId } from '../src/main/mcp/surfaces.js';
+import { flushRecorder } from '../src/main/session/recorder.js';
 import {
   createSession,
   findSessionByConversation,
   initSessionStore,
+  listSessions,
   readEvents,
   readRecentEvents,
   rebindSession,
@@ -53,7 +56,7 @@ import {
 } from '../src/main/agents.js';
 import { resetWorkspaces, setWorkspaceFor } from '../src/main/workspace.js';
 import { DEFAULT_CAPABILITIES, type Capabilities, type Root } from '../src/shared/types.js';
-import { foldProgress, type ToolOutcome } from '../src/shared/session.js';
+import { foldProgress, isUnattributedSession, type ToolOutcome } from '../src/shared/session.js';
 import { emptyEvidence, inFlightMcpRequests, noteExec, noteOutcome, runInCallContext, type CallContext } from '../src/main/mcp/call-context.js';
 import { observeRequestCorrelation, observeOpenAiSessionCorrelations, requestCorrelation } from '../src/main/session/correlation.js';
 import { WINDOWS_COMPUTER_METHODS, WINDOWS_COMPUTER_READ_METHODS } from '../src/shared/windows-computer.js';
@@ -182,10 +185,11 @@ let nextId = 1;
  * Every request names its surface, because "which server answered" is the property most
  * of this file is about. There is no default-surface helper on purpose.
  */
-async function call(surface: SurfaceId, method: string, params: unknown = {}): Promise<any> {
+async function call(surface: SurfaceId, method: string, params: unknown = {}, headers: Record<string, string> = {}): Promise<any> {
   const res = await rawPost(
     endpoint.urls[surface],
-    JSON.stringify({ jsonrpc: '2.0', id: nextId++, method, params })
+    JSON.stringify({ jsonrpc: '2.0', id: nextId++, method, params }),
+    headers
   );
   return { status: res.status, body: decode(res) };
 }
@@ -1476,6 +1480,223 @@ describe('2025-era clients', () => {
     });
     expect(reply.status).toBe(200);
     expect(textOf(reply)).toContain('export const name = "app";');
+  });
+
+  it('keeps Gemini file operations independent of other chats’ working folders', async () => {
+    const headers = { 'user-agent': 'Google', 'mcp-protocol-version': '2025-11-25' };
+    const otherProject = path.join(base, 'gemini-second-project');
+    await writeTree(otherProject, { 'notes.txt': 'Second project' });
+    ctx.roots.push({ name: 'second', path: otherProject });
+    ctx.readOnly = false;
+    ctx.caps = allCaps();
+    const allowance = getConfig().multiAgent.allowUnattributedCalls;
+    getConfig().multiAgent.allowUnattributedCalls = true;
+    try {
+      const read = (p: string, h = {}) => call('core', 'tools/call', { name: 'read', arguments: { paths: [p] } }, h);
+      expect(textOf(await read('/workspace/notes.txt'))).toContain('note line 1');
+      expect(textOf(await read('notes.txt', headers))).not.toContain('note line 1');
+      expect(textOf(await read('/second/notes.txt', headers))).toContain('Second project');
+      expect(textOf(await read('notes.txt'))).toContain('note line 1');
+      const patch = (p: string) => call('core', 'tools/call', { name: 'apply_patch', arguments: {
+        patch: `*** Begin Patch\n*** Add File: ${p}\n+Created by Gemini\n*** End Patch`
+      } }, headers);
+      expect(textOf(await patch('result.txt'))).toContain('WORKSPACE_REQUIRED');
+      expect(failed(await patch('/second/result.txt'))).toBe(false);
+      expect(await fs.readFile(path.join(otherProject, 'result.txt'), 'utf8')).toContain('Created by Gemini');
+      const noCwd = await call('core', 'tools/call', { name: 'exec_command', arguments: { cmd: 'echo hello' } }, headers);
+      expect(textOf(noCwd)).toContain('WORKSPACE_REQUIRED');
+    } finally {
+      getConfig().multiAgent.allowUnattributedCalls = allowance;
+    }
+  });
+
+  it('runs a command for a Gemini Connected App and enforces subsequent permission changes', async () => {
+    const protocolVersion = '2025-11-25';
+    const headers = { 'user-agent': 'Google', 'mcp-protocol-version': protocolVersion };
+    ctx.readOnly = false;
+    ctx.caps = allCaps();
+    ctx.agentTools = true;
+    ctx.sessionTools = true;
+    const init = await call('core', 'initialize', {
+      protocolVersion, capabilities: {}, clientInfo: { name: 'Gemini test client', version: '1' }
+    }, { 'user-agent': 'Google' });
+    expect(init.status).toBe(200);
+    expect(init.body.result.protocolVersion).toBe(protocolVersion);
+    expect(init.body.result.instructions).toContain('/workspace');
+    const initialized = await rawPost(endpoint.urls.core, JSON.stringify({
+      jsonrpc: '2.0', method: 'notifications/initialized'
+    }), headers);
+    expect(initialized.status).toBe(202);
+    const listing = await call('core', 'tools/list', {}, headers);
+    expect(listing.status).toBe(200);
+    expect(toolNames(listing)).toEqual(['apply_patch', 'exec_command', 'read', 'view_image', 'write_stdin']);
+    expect(toolList(listing).find(tool => tool.name === 'view_image')?.annotations)
+      .toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(toolList(listing).find(tool => tool.name === 'exec_command')?.annotations)
+      .toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
+    for (const name of ['agents', 'save_image', 'exec']) {
+      const hidden = await call('core', 'tools/call', { name, arguments: {} }, headers);
+      expect(JSON.stringify(hidden.body)).toContain(`Tool ${name} not found`);
+    }
+
+    // The marker exists only in the approved fixture, not in the command itself.
+    const execute = () => call('core', 'tools/call', {
+      name: 'exec_command', arguments: {
+        cmd: IS_WINDOWS ? 'Get-Content -LiteralPath src/app.ts' : 'cat src/app.ts',
+        workdir: '/workspace', yield_time_ms: 5_000
+      }
+    }, headers);
+    const executed = await execute();
+    expect(failed(executed), textOf(executed)).toBe(false);
+    expect(textOf(executed)).toContain('export const name = "app";');
+    expect(lastRequestAt('core')).toBeNull();
+    expect(lastToolCallAt('core')).toBeNull();
+
+    ctx.readOnly = true;
+    ctx.caps = effectiveCapabilities({ ...getConfig(), capabilities: ctx.caps, readOnly: true });
+    const readOnly = await execute();
+    expect(failed(readOnly)).toBe(true);
+    expect(textOf(readOnly)).toContain('Read-only mode');
+    ctx.readOnly = false;
+    ctx.caps = withCaps({ command: false });
+    const disabled = await execute();
+    expect(failed(disabled)).toBe(true);
+    expect(textOf(disabled)).toContain('TOOL_DISABLED');
+    expect(lastRequestAt()).toBeNull();
+    expect(lastToolCallAt()).toBeNull();
+  });
+
+  it('keeps each Gemini terminal with its launch capability during execution and completed-output replay', async () => {
+    ctx.readOnly = false;
+    ctx.caps = withCaps({ command: true });
+    const headers = { 'user-agent': 'Google', 'mcp-protocol-version': '2025-11-25' };
+    const geminiCall = (name: string, args: Record<string, unknown>) => call('core', 'tools/call', { name, arguments: args }, headers);
+    const declarations = toolList(await call('core', 'tools/list', {}, headers));
+    expect(declarations.find(tool => tool.name === 'write_stdin')?.inputSchema.required).toContain('session_token');
+    expect(declarations.find(tool => tool.name === 'exec_command')?.outputSchema.properties.session_token).toBeDefined();
+    expect(toolList(await core('tools/list')).find(tool => tool.name === 'write_stdin')?.inputSchema.properties.session_token).toBeUndefined();
+
+    await fs.writeFile(path.join(approved, 'gemini-wait.cjs'), [
+      "const fs = require('node:fs');",
+      "const timer = setInterval(() => { if (fs.existsSync('gemini.release')) { clearInterval(timer); console.log('gemini-owned-output'); } }, 50);",
+      "setTimeout(() => process.exit(1), 20_000).unref();"
+    ].join('\n'));
+    const launch = await geminiCall('exec_command', { cmd: 'node gemini-wait.cjs', workdir: '/workspace', yield_time_ms: 10 });
+    const { session_id, session_token } = launch.body.result.structuredContent;
+    expect(session_id).toEqual(expect.any(Number));
+    expect(session_token).toMatch(/^cos-term-[0-9a-f]{64}$/);
+    expect(JSON.parse(launch.body.result.content.at(-1).text)).toEqual({ session_id, session_token });
+    expect(execOwner(session_id)).not.toBe(session_token);
+    const poll = { session_id, chars: '', yield_time_ms: 50 };
+    const releaseFile = path.join(approved, 'gemini.release');
+    try {
+      const other = await geminiCall('exec_command', { cmd: IS_WINDOWS ? 'Write-Output other' : 'echo other', workdir: '/workspace' });
+      const otherToken = other.body.result.structuredContent.session_token;
+      expect(otherToken).toMatch(/^cos-term-[0-9a-f]{64}$/);
+      expect(otherToken).not.toBe(session_token);
+      expect(failed(await geminiCall('write_stdin', poll))).toBe(true);
+      expect(textOf(await geminiCall('write_stdin', { ...poll, session_token: otherToken }))).toContain('EXEC_SESSION_OWNER_MISMATCH');
+      expect(failed(await core('tools/call', { name: 'write_stdin', arguments: poll }))).toBe(true);
+      expect(failed(await call('core', 'tools/call', { name: 'write_stdin', arguments: poll },
+        { 'x-openai-session': 'independent-chatgpt-session' }))).toBe(true);
+      const ordinary = await core('tools/call', { name: 'exec_command', arguments: {
+        cmd: IS_WINDOWS ? 'Write-Output ordinary' : 'echo ordinary', workdir: '/workspace'
+      } });
+      const ordinaryId = ordinary.body.result.structuredContent.completed_session_id;
+      expect(ordinaryId).toEqual(expect.any(Number));
+      expect(failed(await geminiCall('write_stdin', { ...poll, session_id: ordinaryId, session_token }))).toBe(true);
+      await fs.writeFile(releaseFile, '');
+      let output = '';
+      await vi.waitFor(async () => {
+        const next = await geminiCall('write_stdin', { ...poll, session_token, yield_time_ms: 5_000 });
+        output += next.body.result.structuredContent.output;
+        expect(next.body.result.structuredContent.exit_code).toBe(0);
+      }, { timeout: 10_000, interval: 50 });
+      expect(output).toContain('gemini-owned-output');
+      expect(failed(await geminiCall('write_stdin', { ...poll, session_token: otherToken }))).toBe(true);
+      expect((await geminiCall('write_stdin', { ...poll, session_token })).body.result.structuredContent.output_replayed).toBe(true);
+
+      await flushRecorder();
+      const history = (await listSessions()).find(isUnattributedSession);
+      expect(history).toBeDefined();
+      const events = await readEvents(history!.id, { kinds: ['tool_call'] });
+      const rows = events.flatMap(event => event.kind === 'tool_call' ? [event.call] : []);
+      const opened = rows.find(row => row.tool === 'exec_command' && row.args.text.includes('gemini-wait.cjs'));
+      expect(opened?.result.text).toContain('[redacted]');
+      expect(rows.some(row => row.tool === 'write_stdin' && row.args.text.includes('[redacted]'))).toBe(true);
+      expect(JSON.stringify(rows)).not.toContain(session_token);
+      expect(JSON.stringify(rows)).not.toContain(otherToken);
+      expect(JSON.stringify(getLog())).not.toContain(session_token);
+    } finally {
+      await fs.writeFile(releaseFile, '');
+    }
+  });
+
+  it.each(['header', 'metadata'])('rejects Google calls with an OpenAI session in the %s', async source => {
+    const headers: Record<string, string> = { 'user-agent': 'Google', 'mcp-protocol-version': '2025-11-25' };
+    const params: Record<string, unknown> = { name: 'read', arguments: { paths: ['/workspace/notes.txt'] } };
+    if (source === 'header') headers['x-openai-session'] = 'other-provider-session';
+    else params._meta = { 'openai/session': 'other-provider-session' };
+    const refused = await call('core', 'tools/call', params, headers);
+    expect(refused.status).toBe(400);
+    expect(refused.body).toEqual({ error: 'conflicting_client_identity' });
+    expect(lastRequestAt('core')).toBeNull();
+    expect(lastToolCallAt('core')).toBeNull();
+  });
+
+  it('rejects a whole Google batch before dispatch when a later call claims an OpenAI session', async () => {
+    ctx.readOnly = false;
+    ctx.caps = withCaps({ create: true });
+    const batch = [
+      { jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: {
+        name: 'apply_patch', arguments: { patch: addPatch('/workspace/invalid-batch.txt', ['must not run']) }
+      } },
+      { jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: {
+        name: 'read', arguments: { paths: ['/workspace/notes.txt'] }, _meta: { 'openai/session': 'other-provider-session' }
+      } }
+    ];
+    const refused = await rawPost(endpoint.urls.core, JSON.stringify(batch), {
+      'user-agent': 'Google', 'mcp-protocol-version': '2025-11-25'
+    });
+    expect(refused.status).toBe(400);
+    expect(decode(refused)).toEqual({ error: 'conflicting_client_identity' });
+    await expect(fs.stat(path.join(approved, 'invalid-batch.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('records the reported Google MCP client without granting chat ownership', async () => {
+    const requestId = 'gemini-proxy-request';
+    const otherChat = await createSession({ conversationId: 'other-provider-chat' });
+    observeRequestCorrelation({ requestId, conversationId: 'other-provider-chat', sessionId: otherChat.id,
+      messageId: 'other-provider-message', tool: 'read', observedAt: Date.now() });
+    const readLine = (userAgent: string, line: number) => call('core', 'tools/call', {
+      name: 'read', arguments: { paths: ['/workspace/notes.txt'], start_line: line, end_line: line }
+    }, { 'user-agent': userAgent, 'mcp-protocol-version': '2025-11-25',
+      ...(userAgent === 'Google' ? { 'x-request-id': requestId } : {}) });
+
+    const google = await readLine('Google', 43);
+    const other = await readLine('Google Chrome', 44);
+    expect(textOf(google)).toContain('note line 43');
+    expect(textOf(google)).not.toContain('Identity notice');
+    expect(textOf(other)).toContain('note line 44');
+    expect(textOf(other)).toContain('Identity notice');
+    expect(getLog().some(({ message }) => /^request POST mcp\/core .* \(Google MCP\)/.test(message))).toBe(true);
+
+    await flushRecorder();
+    const unattributed = (await listSessions()).find(isUnattributedSession);
+    expect(unattributed).toBeDefined();
+    const events = await readEvents(unattributed!.id, { kinds: ['tool_call'] });
+    const reads = events.flatMap(event => event.kind === 'tool_call' && event.call.tool === 'read' ? [event.call] : []);
+    const recordedGoogle = reads.find(call => JSON.parse(call.args.text).start_line === 43);
+    const recordedOther = reads.find(call => JSON.parse(call.args.text).start_line === 44);
+    expect(recordedGoogle).toMatchObject({ reportedMcpClient: 'google', conversationId: null, attribution: 'unattributed' });
+    expect(recordedOther).toBeDefined();
+    expect(recordedOther?.reportedMcpClient).toBeUndefined();
+
+    getConfig().multiAgent.strictChatAllowlist = true;
+    const refused = await readLine('Google', 45);
+    expect(failed(refused)).toBe(true);
+    expect(textOf(refused)).toContain('CHAT_NOT_TRUSTED');
+    expect(textOf(refused)).not.toContain('note line 45');
   });
 
   it('exposes Codex view_image separately and returns native MCP image content', async () => {

@@ -31,8 +31,9 @@ import {
   beginToolTiming,
   inboundOpenAiSession,
   inboundPublication,
+  inboundReportedMcpClient,
   inboundRequestId,
-  inboundProviderRequest,
+  inboundChatGptRequest,
   openAiConversationKey
 } from './inbound.js';
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
@@ -389,7 +390,7 @@ export async function guard(name: string, fn: () => Promise<ToolResult>): Promis
   const started = Date.now();
   // Counted before the work, and counted even when the tool is disabled or fails:
   // the question this answers is whether the model may call us at all.
-  toolCallSeenAt = started;
+  if (inboundReportedMcpClient() !== 'google') toolCallSeenAt = started;
   try {
     const result = await fn();
     const elapsed = Date.now() - started;
@@ -740,7 +741,7 @@ export async function dispatch(
   // those gaps describes a machine that has not finished changing. The counter therefore
   // opens with the request and closes with it.
   const context: CallContext = {
-    recordingContext: parent?.recordingContext ?? (inboundProviderRequest() && requestId ? captureRecordingContext(Date.now()) : null),
+    recordingContext: parent?.recordingContext ?? (inboundChatGptRequest() && requestId ? captureRecordingContext(Date.now()) : null),
     attributionSnapshot: parent?.attributionSnapshot,
     publication: parent?.publication ?? inboundPublication() ?? { completedAt: null, failed: false },
     startedAt: Date.now(),
@@ -756,7 +757,7 @@ export async function dispatch(
   };
   // Every call runs through here, so the proof is installed before any call can be running.
   setRequestOwner(requestOwner);
-  const confirmUse = !parent && inboundProviderRequest() ? beginPluginToolCall(surface) : null;
+  const confirmUse = !parent && inboundChatGptRequest() ? beginPluginToolCall(surface) : null;
   try {
     const result = await trackMcpRequest(() =>
       trackInFlight(context, () => dispatchTracked(context, name, args, transportKey, transportConversation, requestId, surface, run, !!parent))
@@ -801,16 +802,17 @@ async function dispatchTracked(
   run: () => Promise<ToolResult>,
   nested: boolean
 ): Promise<ToolResult> {
-  noteTransportIdentity(transportKey);
   const markTiming = beginToolTiming();
   const callStartedAt = Date.now();
   // Recorded here rather than in `guard` because only this layer knows which server
   // answered, and "was this connector ever actually used from ChatGPT" is a per-connector
   // question the setup screen has to answer honestly.
-  surfaceToolCallAt.set(surface, Date.now());
-  noteConnectorUse(surface, 'tool');
-  // Proof for connector identity: this exact request reached this surface's own endpoint.
-  if (!nested) noteServedRequest(requestId, surface);
+  if (inboundReportedMcpClient() !== 'google') {
+    noteTransportIdentity(transportKey);
+    surfaceToolCallAt.set(surface, Date.now());
+    noteConnectorUse(surface, 'tool');
+    if (!nested) noteServedRequest(requestId, surface);
+  }
   const isFinish = isFinishCall(name, args);
   const startedAt = context.startedAt;
   const allowUnattributed = context.allowUnattributed === true;
@@ -1275,16 +1277,17 @@ async function dispatchTracked(
   // (inbox, notices, the user's own new messages) — those are not tool output.
   const ownResult = surface === 'plugins' && !handlerRan ? pluginManager.redactResult(result) as ToolResult : result;
   const baseResult = nested ? ownResult : await shieldOutput(context, name, ownResult);
-  // A tool that reads nothing belonging to a chat (usage) answers before the page's evidence
-  // for its request arrives; the attribution notice would only add noise to every such answer.
-  const identityFree = IDENTITY_FREE_TOOLS.has(name);
-  let delivered = nested ? baseResult : identityFree ? (deliveryFenced ? baseResult : withInbox(context.caller, context.agent, baseResult, isFinish)) : withUnattributedNotice(
+  // Gemini has no ChatGPT page to repair. Its tool returns the outcome directly, including
+  // any caller refusal. ChatGPT keeps its existing attribution notice for chat-bound work.
+  const needsAttributionNotice = !nested && !IDENTITY_FREE_TOOLS.has(name) && inboundReportedMcpClient() !== 'google';
+  const resultWithInbox = nested || deliveryFenced ? baseResult : withInbox(context.caller, context.agent, baseResult, isFinish);
+  let delivered = needsAttributionNotice ? withUnattributedNotice(
     context.caller.conversationId,
-    deliveryFenced ? baseResult : withInbox(context.caller, context.agent, baseResult, isFinish),
+    resultWithInbox,
     context.caller.requestId,
     context.allowUnattributed === true,
     recordingContextCurrent(context.recordingContext)
-  );
+  ) : resultWithInbox;
   if (!nested && recoveredWorkerRole && !deliveryFenced) delivered = {
     ...delivered,
     content: [...delivered.content, { type: 'text', text: '\n--- Worker ownership recovered ---\n' +
@@ -1338,6 +1341,7 @@ async function dispatchTracked(
   // while ChatGPT still sees the call running; the answer waits for it below, bounded.
   const closeHold = !nested && context.caller.conversationId ? openCallHold(context.caller.conversationId) : null;
   const recording = recordToolCall({
+    reportedMcpClient: inboundReportedMcpClient(),
     recordingContext: context.recordingContext,
     nested,
     tool: name,
@@ -1567,7 +1571,7 @@ export async function resolveCwd(ctx: ToolContext, virtualPath: string | undefin
         : 'WORKSPACE_REQUIRED: this multi-agent chat has no proven workspace. Supply an explicit approved workdir before running a command.'
     );
   }
-  const fallback = firstTaskRoot(ctx.roots);
+  const fallback = firstTaskRoot(ctx.roots, !provided && inboundReportedMcpClient() === 'google');
   const target = provided ? virtualPath : (workspace?.virtual ?? (fallback ? `/${fallback.name}` : ''));
   if (!target) throw new SandboxError('No folder is approved, so there is nowhere to run');
   const resolved = await resolveIn(ctx.roots, target, { remote: true });

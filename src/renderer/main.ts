@@ -2275,6 +2275,32 @@ function copyRow(label: string | (() => string), value: string, what: string): H
   return field;
 }
 
+function geminiCoreGuide(): HTMLElement {
+  // A status push rebuilds the connector cards. Keep the person's open disclosure.
+  const existing = document.getElementById('geminiCoreSetup');
+  if (existing) return existing;
+  const guide = el('details', 'setup-optional');
+  guide.id = 'geminiCoreSetup';
+  const summary = el('summary');
+  summary.append(disclosureChevron('details-chevron'), uiText(() => t('Use Core in Gemini')));
+  const actions = el('div', 'step-actions');
+  for (const [url, label] of [
+    ['https://gemini.google.com/apps', 'Open Gemini Connected Apps'],
+    ['https://support.google.com/gemini/answer/17209137', 'Google account requirements']
+  ] as const) {
+    const link = el('a', 'btn', () => t(label)) as HTMLAnchorElement;
+    link.href = url;
+    actions.append(link);
+  }
+  guide.append(summary,
+    el('p', 'hint', () => t('Gemini needs a public HTTPS address. Use a named Cloudflare tunnel or forward the full Core path through your own HTTPS tunnel with server-sent events (SSE) support. Gemini cannot reach the OpenAI tunnel or localhost.')),
+    el('p', 'hint', () => t('In Gemini Connected Apps, add a custom app and paste the public Core MCP server URL. Follow the prompts to finish.')),
+    el('p', 'hint', () => t('In a chat, type @, select your app, and ask it to list the files in an approved folder.')),
+    el('p', 'hint', () => t('Workspace permissions apply. Gemini calls have no ChatGPT chat identity and are blocked when “Trust only selected chats” is on.')),
+    actions);
+  return guide;
+}
+
 /**
  * One card per connector, with the exact strings to paste into ChatGPT.
  *
@@ -2365,6 +2391,7 @@ function connectorCards(next: AppState): HTMLElement[] {
 
     // The tool list is reference, not a step: it stays on hand as the card title's tooltip.
     if (surface.tools.length > 0) ui(head, 'title', () => t("Tools: {0}", [surface.tools.join(', ')]));
+    if (surface.id === 'core') card.append(geminiCoreGuide());
     return card;
     });
 }

@@ -7,7 +7,7 @@ authoritative; `src/main/mcp/surfaces.ts`, `src/main/mcp/tools-core.ts`,
 ## Connectors
 
 Chat On Steroids publishes three connectors. They are separate discovery and permission boundaries
-and use separate secret tokenized local paths. Each one also offers `exec`, a JavaScript runtime that
+and use separate secret tokenized local paths. For ChatGPT each also offers `exec`, a JavaScript runtime that
 composes that connector's own tools.
 
 | Connector | Purpose | Possible tools |
@@ -17,6 +17,16 @@ composes that connector's own tools.
 | **Chat On Steroids Plugins** | External MCP tools the user enabled in Settings | Each enabled tool under its own schema, plus `exec` |
 
 Core is the main connector everywhere; Desktop and Plugins are optional.
+
+Gemini web can connect to the public HTTPS Core URL as a personal custom app. Its Core tool
+list includes the available file and terminal operations from `read`, `view_image`, `find`,
+`apply_patch`, `exec_command` and `write_stdin`. The same handlers enforce live permissions,
+approved working directories and the command policy. Use full paths in patches and an
+explicit workdir for commands when several folders are approved. A retained Gemini command
+returns a `session_token` with the process id. Pass both to `write_stdin` to continue that
+command or read its retained output. Requests reporting the Google client
+appear as **Google MCP** in Activity and in **Unattributed activity**. The strict chat
+allowlist requires an exact trusted chat and will refuse these calls. [Gemini setup](../README.md#use-local-tools-from-gemini-web)
 
 On a fresh current config, Core permissions are enabled, along with
 session recording and multi-agent mode; read-only mode is off. Windows also enables Desktop permissions; macOS starts them off and the user switches them on. Linux masks

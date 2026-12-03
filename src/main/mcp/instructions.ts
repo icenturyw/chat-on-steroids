@@ -77,6 +77,15 @@ function userInstructions(): string[] {
   return ['', "The user's own standing instructions for this connector:", text.slice(0, MAX_MCP_INSTRUCTIONS_CHARS)];
 }
 
+export function geminiCoreInstructions(ctx: ToolContext): string {
+  return [
+    'Chat On Steroids connects Gemini to files and terminal tasks on the user’s computer. Available tools follow the access settings in the desktop app.',
+    'Approved roots: ' + (ctx.roots.map(root => '/' + root.name).join(', ') || 'none'),
+    'Use full paths under these roots. For a shell command, supply its approved workdir and use paths relative to that directory inside the command.',
+    ...userInstructions()
+  ].join('\n');
+}
+
 function coreInstructions(ctx: ToolContext, platform: NodeJS.Platform, skills: string): string {
   const config = getConfig();
   const sessionTools = ctx.sessionTools ?? config.sessions.record;

@@ -1,4 +1,11 @@
 {
+  "Use Core in Gemini": "Utiliser Core dans Gemini",
+  "Gemini needs a public HTTPS address. Use a named Cloudflare tunnel or forward the full Core path through your own HTTPS tunnel with server-sent events (SSE) support. Gemini cannot reach the OpenAI tunnel or localhost.": "Gemini a besoin d’une adresse HTTPS publique. Utilisez un tunnel Cloudflare nommé ou transférez le chemin complet de Core via votre propre tunnel HTTPS prenant en charge les événements envoyés par le serveur (SSE). Gemini ne peut accéder ni au tunnel OpenAI ni à localhost.",
+  "In Gemini Connected Apps, add a custom app and paste the public Core MCP server URL. Follow the prompts to finish.": "Dans les applications connectées de Gemini, ajoutez une application personnalisée, collez l’URL publique du serveur MCP de Core et suivez les instructions.",
+  "In a chat, type @, select your app, and ask it to list the files in an approved folder.": "Dans un chat, saisissez @, sélectionnez votre application et demandez-lui de lister les fichiers d’un dossier autorisé.",
+  "Workspace permissions apply. Gemini calls have no ChatGPT chat identity and are blocked when “Trust only selected chats” is on.": "Les autorisations de l’espace de travail s’appliquent. Les appels de Gemini ne sont associés à aucun chat ChatGPT et sont bloqués lorsque seuls les chats sélectionnés sont autorisés.",
+  "Open Gemini Connected Apps": "Ouvrir les applications connectées de Gemini",
+  "Google account requirements": "Conditions relatives au compte Google",
   "Move chats between projects, chats that keep going, and an extension that updates during long runs.": "Déplacer des chats entre projets, des chats qui continuent et une extension qui se met à jour pendant les longues exécutions.",
   "Move chats between projects": "Déplacer des chats entre projets",
   "Drag a chat onto a project, or use Move to project in its menu. Undo puts it back.": "Faites glisser un chat sur un projet ou utilisez Déplacer vers un projet dans son menu. Annuler le remet en place.",

@@ -4,7 +4,7 @@
  * hashes or image bytes as credentials: those must survive tool results and exact recordings.
  */
 export function redactCredentialText(text: string): string {
-  return text.replace(/\bsk-(?:or-v1-|proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b/g, '[redacted]');
+  return text.replace(/\bsk-(?:or-v1-|proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b|cos-term-[0-9a-f]{64}/g, '[redacted]');
 }
 
 const SECRET_SHAPES: ReadonlyArray<readonly [RegExp, string]> = [

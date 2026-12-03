@@ -22,6 +22,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   createInboundTiming,
   formatInboundTiming,
+  inboundReportedMcpClient,
   openAiSessionFromHeader,
   requestIdFromHeader,
   withInboundOpenAiSession,
@@ -38,7 +39,7 @@ import {
 } from '@modelcontextprotocol/node';
 import { getConfig } from '../config.js';
 import { logError, logInfo, logWarn } from '../logger.js';
-import { buildServer, resetToolClock, type ToolContext } from './tools.js';
+import { buildGeminiCoreServer, buildServer, resetToolClock, type ToolContext } from './tools.js';
 import { SURFACE_IDS, configuredConnectorName, type SurfaceId } from './surfaces.js';
 import { noteRouteRequestArrived } from '../tunnel/route-settle.js';
 import { providerSessionKey } from './provider-session.js';
@@ -84,6 +85,12 @@ function safeEqual(a: string, b: string): boolean {
   const bufB = Buffer.from(b, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return timingSafeEqual(bufA, bufB);
+}
+
+function hasOpenAiSessionMetadata(request: unknown): boolean {
+  const rpc = request as { params?: { _meta?: Record<string, unknown> } } | null;
+  const meta = rpc?.params?._meta;
+  return meta?.['openai/session'] !== undefined || meta?.['openai/subject'] !== undefined;
 }
 
 /**
@@ -363,7 +370,11 @@ export async function startMcpServer(
     prmPath: `${PRM_PREFIX}${surface.basePath}`,
     url: '',
     handler: toNodeHandler(
-      createMcpHandler(() => buildServer(stableContext(surface.id), surface.id, undefined, () => stableContext(surface.id))),
+      createMcpHandler(() => {
+        const ctx = stableContext(surface.id);
+        if (surface.id === 'core' && inboundReportedMcpClient() === 'google') return buildGeminiCoreServer(ctx);
+        return buildServer(ctx, surface.id, undefined, () => stableContext(surface.id));
+      }),
       { onerror: (error) => logError(`MCP handler error (${surface.id}): ${error.message}`) }
     )
   }));
@@ -396,6 +407,10 @@ export async function startMcpServer(
     // session token — and nothing from the body is logged.
     const route = routes.find((candidate) => safeEqual(pathOnly, candidate.basePath)) ?? null;
     const prmRoute = routes.find((candidate) => safeEqual(pathOnly, candidate.prmPath)) ?? null;
+    const userAgents = req.headersDistinct['user-agent'];
+    // Google's documented client hint selects presentation and discovery. It grants no access.
+    const reportedMcpClient = route && !selfTest && !tunnelProbe &&
+      userAgents?.length === 1 && userAgents[0] === 'Google' ? 'google' : undefined;
 
     const startedAt = Date.now();
     // The JSON-RPC method a failed request named, so the log says which call ChatGPT made (#1557).
@@ -411,7 +426,7 @@ export async function startMcpServer(
           ? `oauth-metadata/${prmRoute.id}`
           : pathOnly.slice(0, 40);
       const method = req.method ?? '?';
-      const who = selfTest ? ' (self-test)' : tunnelProbe ? ' (tunnel probe)' : '';
+      const who = selfTest ? ' (self-test)' : tunnelProbe ? ' (tunnel probe)' : reportedMcpClient ? ' (Google MCP)' : '';
       const line = `${method} ${shape} → ${res.statusCode} in ${Date.now() - startedAt}ms${who}${formatInboundTiming(timing)}`;
       // Streamable HTTP makes the server-opened SSE stream and session deletion
       // optional, and 405 is the prescribed answer for a server that offers
@@ -450,7 +465,8 @@ export async function startMcpServer(
     // Count only a validated request to the actual MCP endpoint. OAuth metadata,
     // 404s, our own self-test and tunnel-client's startup initialize probe are not
     // evidence that ChatGPT itself reached the connector.
-    if (!selfTest && !tunnelProbe) {
+    const chatGptRequest = !selfTest && !tunnelProbe && reportedMcpClient !== 'google';
+    if (chatGptRequest) {
       requestSeenAt = Date.now();
       surfaceRequestAt.set(route.id, requestSeenAt);
       options.onRequest?.();
@@ -467,8 +483,10 @@ export async function startMcpServer(
     // The tool dispatch reads these back from request-local storage. `x-request-id` is the
     // legacy exact page join; modern ChatGPT also supplies an anonymized per-conversation
     // OpenAI session key which remains usable when the request id is absent.
-    const requestId = requestIdFromHeader(req.headers['x-request-id']);
-    const openAiSession = openAiSessionFromHeader(req.headers['x-openai-session']);
+    // A Google/proxy request id is not the request id observed by the ChatGPT companion.
+    const headerRequestId = requestIdFromHeader(req.headers['x-request-id']);
+    const requestId = reportedMcpClient === 'google' ? null : headerRequestId;
+    const openAiSession = reportedMcpClient === 'google' ? null : openAiSessionFromHeader(req.headers['x-openai-session']);
     if (requestId) noteRouteRequestArrived(requestId);
     const dispatch = async (body?: unknown): Promise<void> => {
       if (stopping || res.destroyed) {
@@ -476,6 +494,15 @@ export async function startMcpServer(
           res.setHeader('connection', 'close');
           jsonError(res, 503, 'server_stopping');
         }
+        return;
+      }
+      // A client that reports Google cannot also claim a ChatGPT conversation or workflow.
+      // Refuse conflicting evidence instead of assigning its tools or results to either chat.
+      if (reportedMcpClient === 'google' &&
+          (headerRequestId?.startsWith('wfr_') || req.headers['x-openai-session'] !== undefined ||
+           req.headers['x-openai-subject'] !== undefined ||
+           (Array.isArray(body) ? body.some(hasOpenAiSessionMetadata) : hasOpenAiSessionMetadata(body)))) {
+        jsonError(res, 400, 'conflicting_client_identity');
         return;
       }
       const socket = req.socket;
@@ -489,7 +516,7 @@ export async function startMcpServer(
       };
       res.once('finish', release);
       res.once('close', release);
-      if ((body as { method?: unknown } | undefined)?.method === 'tools/call' && !selfTest && !tunnelProbe) {
+      if ((body as { method?: unknown } | undefined)?.method === 'tools/call' && chatGptRequest) {
         const providerKey = providerSessionKey(route.id, providerProfileId, req.headers, body);
         if (requestId && providerKey) {
           try {
@@ -502,7 +529,10 @@ export async function startMcpServer(
         }
       }
       if (res.destroyed) return;
-      withInboundRequestId(requestId, () => withInboundOpenAiSession(openAiSession, () => void route.handler(req, res, body)), timing, publication, !selfTest && !tunnelProbe);
+      withInboundRequestId(
+        requestId, () => withInboundOpenAiSession(openAiSession, () => void route.handler(req, res, body)),
+        timing, publication, chatGptRequest, reportedMcpClient
+      );
     };
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       void readBoundedJsonBody(req).then((parsed) => {

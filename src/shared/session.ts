@@ -223,6 +223,8 @@ export const ATTRIBUTION_LABELS: Record<CallAttribution, string> = {
 export interface ToolCallRecord {
   /** Internal code-mode invocation: retained for audit, never a separate model exchange. */
   nested?: boolean;
+  /** Client family reported by the MCP request, for display only. */
+  reportedMcpClient?: 'google';
   /** Child lifetime, independent of the initial tool response and output delivery. */
   process?: { sessionId: string; completedAt?: number; exitCode?: number | null; durationMs?: number; benignExit?: boolean };
   /** Recorded model evidence, when known; absence is not the current picker selection. */

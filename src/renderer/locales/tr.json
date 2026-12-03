@@ -1,4 +1,11 @@
 {
+  "Use Core in Gemini": "Core'u Gemini'de kullan",
+  "Gemini needs a public HTTPS address. Use a named Cloudflare tunnel or forward the full Core path through your own HTTPS tunnel with server-sent events (SSE) support. Gemini cannot reach the OpenAI tunnel or localhost.": "Gemini için herkese açık bir HTTPS adresi gerekir. Adlandırılmış bir Cloudflare tüneli kullanın veya Core yolunun tamamını sunucudan gönderilen olayları (SSE) destekleyen kendi HTTPS tüneliniz üzerinden yönlendirin. Gemini, OpenAI tüneline veya localhost'a erişemez.",
+  "In Gemini Connected Apps, add a custom app and paste the public Core MCP server URL. Follow the prompts to finish.": "Gemini'nin bağlı uygulamalarında özel bir uygulama ekleyin, Core MCP sunucusunun herkese açık URL'sini yapıştırın ve ekrandaki adımları izleyin.",
+  "In a chat, type @, select your app, and ask it to list the files in an approved folder.": "Bir sohbette @ yazın, uygulamanızı seçin ve izin verilen bir klasördeki dosyaları listelemesini isteyin.",
+  "Workspace permissions apply. Gemini calls have no ChatGPT chat identity and are blocked when “Trust only selected chats” is on.": "Çalışma alanı izinleri geçerlidir. Gemini çağrılarının ChatGPT sohbet kimliği yoktur. Yalnızca seçili sohbetlere güvenme ayarı açıkken bu çağrılar engellenir.",
+  "Open Gemini Connected Apps": "Gemini'nin bağlı uygulamalarını aç",
+  "Google account requirements": "Google Hesabı gereksinimleri",
   "Move chats between projects, chats that keep going, and an extension that updates during long runs.": "Sohbetleri projeler arasında taşıma, durmadan devam eden sohbetler ve uzun çalışmalarda da güncellenen bir eklenti.",
   "Move chats between projects": "Sohbetleri projeler arasında taşıyın",
   "Drag a chat onto a project, or use Move to project in its menu. Undo puts it back.": "Bir sohbeti bir projenin üzerine sürükleyin veya menüsündeki Projeye taşı'yı kullanın. Geri al onu geri koyar.",

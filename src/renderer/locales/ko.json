@@ -1,4 +1,11 @@
 {
+  "Use Core in Gemini": "Gemini에서 Core 사용",
+  "Gemini needs a public HTTPS address. Use a named Cloudflare tunnel or forward the full Core path through your own HTTPS tunnel with server-sent events (SSE) support. Gemini cannot reach the OpenAI tunnel or localhost.": "Gemini에는 공개 HTTPS 주소가 필요합니다. 이름이 지정된 Cloudflare 터널을 사용하거나 서버 전송 이벤트(SSE)를 지원하는 자체 HTTPS 터널로 Core의 전체 경로를 전달하세요. Gemini는 OpenAI 터널이나 localhost에 접근할 수 없습니다.",
+  "In Gemini Connected Apps, add a custom app and paste the public Core MCP server URL. Follow the prompts to finish.": "Gemini의 연결된 앱에서 맞춤 앱을 추가하고 Core MCP 서버의 공개 URL을 붙여 넣은 뒤 안내에 따라 설정을 마치세요.",
+  "In a chat, type @, select your app, and ask it to list the files in an approved folder.": "채팅에서 @를 입력하고 앱을 선택한 뒤 승인된 폴더의 파일 목록을 보여 달라고 요청하세요.",
+  "Workspace permissions apply. Gemini calls have no ChatGPT chat identity and are blocked when “Trust only selected chats” is on.": "작업 공간 권한이 적용됩니다. Gemini 호출에는 ChatGPT 채팅 ID가 없으므로 선택한 채팅만 신뢰하도록 설정하면 차단됩니다.",
+  "Open Gemini Connected Apps": "Gemini 연결된 앱 열기",
+  "Google account requirements": "Google 계정 요구사항",
   "Move chats between projects, chats that keep going, and an extension that updates during long runs.": "프로젝트 간 채팅 이동, 멈추지 않고 이어지는 채팅, 긴 실행 중에도 업데이트되는 확장 프로그램.",
   "Move chats between projects": "프로젝트 간 채팅 이동",
   "Drag a chat onto a project, or use Move to project in its menu. Undo puts it back.": "채팅을 프로젝트로 끌어다 놓거나 메뉴의 프로젝트로 이동을 사용하세요. 실행 취소로 되돌릴 수 있습니다.",

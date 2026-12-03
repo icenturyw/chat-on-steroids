@@ -878,6 +878,12 @@
   "popup_detail_turn_live": {
     "message": "$1 · 実行中"
   },
+  "popup_gemini_tools_title": {
+    "message": "ローカルの MCP ツール"
+  },
+  "popup_gemini_tools_hint": {
+    "message": "Gemini のチャットで @ を入力し、設定時に追加したコネクタ（既定名は Chat On Steroids Core）を選択します。Gemini はデスクトップアプリ経由でツールを呼び出します。"
+  },
   "popup_no": {
     "message": "いいえ"
   },

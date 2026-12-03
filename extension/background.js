@@ -4646,8 +4646,11 @@ const HANDLERS = {
       active = null;
     }
     const tab = active && typeof active.id === 'number' ? active.id : null;
-    const key = tab === null ? null : String(tab);
-    const isChat = isChatGptUrl(active && active.url);
+    const url = active?.pendingUrl ? null : active?.url;
+    // Gemini calls Core from Google's servers. This tab has no companion recorder or ChatGPT binding.
+    if (url?.startsWith('https://gemini.google.com/')) return { tab, site: 'gemini', isChat: false };
+    const isChat = isChatGptUrl(url);
+    const key = isChat && tab !== null ? String(tab) : null;
     const bound = key ? cleanConversationId(tabConversations[key]) : null;
     const documentId = key && typeof tabDocuments[key] === 'string' ? tabDocuments[key] : null;
     const navigationEpoch = key ? tabEpochs[key] : null;
@@ -4674,7 +4677,7 @@ const HANDLERS = {
       chatTabs = 0;
     }
 
-    const conversationId = bound || (page && cleanConversationId(page.conversationId)) || conversationFromUrl(active && active.url);
+    const conversationId = bound || (page && cleanConversationId(page.conversationId)) || conversationFromUrl(url);
     return {
       tab,
       isChat,

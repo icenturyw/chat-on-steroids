@@ -959,6 +959,12 @@
   "popup_detail_turn_live": {
     "message": "$1 · активно"
   },
+  "popup_gemini_tools_title": {
+    "message": "Локальные инструменты MCP"
+  },
+  "popup_gemini_tools_hint": {
+    "message": "В чате Gemini введите @ и выберите коннектор, добавленный при настройке (по умолчанию Chat On Steroids Core). Gemini вызывает инструменты через настольное приложение."
+  },
   "popup_no": {
     "message": "нет"
   },

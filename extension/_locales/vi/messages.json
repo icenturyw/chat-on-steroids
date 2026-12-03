@@ -878,6 +878,12 @@
   "popup_detail_turn_live": {
     "message": "$1 · trực tiếp"
   },
+  "popup_gemini_tools_title": {
+    "message": "Công cụ MCP cục bộ"
+  },
+  "popup_gemini_tools_hint": {
+    "message": "Trong cuộc trò chuyện Gemini, nhập @ rồi chọn trình kết nối bạn đã thêm khi thiết lập (tên mặc định là Chat On Steroids Core). Gemini gọi các công cụ qua ứng dụng máy tính."
+  },
   "popup_no": {
     "message": "không"
   },

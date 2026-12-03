@@ -878,6 +878,12 @@
   "popup_detail_turn_live": {
     "message": "$1 · 实时"
   },
+  "popup_gemini_tools_title": {
+    "message": "本地 MCP 工具"
+  },
+  "popup_gemini_tools_hint": {
+    "message": "在 Gemini 对话框中输入 @，选择设置时添加的连接器（默认名称为 Chat On Steroids Core）。Gemini 通过桌面应用调用本地工具。"
+  },
   "popup_no": {
     "message": "否"
   },

@@ -905,6 +905,12 @@
   "popup_detail_turn_live": {
     "message": "$1 · canlı"
   },
+  "popup_gemini_tools_title": {
+    "message": "Yerel MCP araçları"
+  },
+  "popup_gemini_tools_hint": {
+    "message": "Gemini sohbetinde @ yazıp kurulum sırasında eklediğiniz bağlayıcıyı seçin (varsayılan adı Chat On Steroids Core). Gemini araçları masaüstü uygulaması üzerinden çağırır."
+  },
   "popup_no": {
     "message": "hayır"
   },
@@ -1083,7 +1089,7 @@
     "message": "Yeniden dene"
   },
   "popup_version_mismatch_help": {
-    "message": "Uygulama v$1 (protokol $2); uzantı v$3 (protokol $4). Tarayıcınızın Uzantılar sayfasını açın, Geliştirici modunu etkinleştirin ve bu uzantıyı Güncelle / Yeniden yükle ile yenileyin. Uyumsuzluk sürerse Chat On Steroids'ta Uzantı klasörünü aç seçeneğini kullanın ve o klasörü yükleyin. Etkin çalışmaları bittiğinde ChatGPT sekmelerini yeniden yükleyin."
+    "message": "Uygulama v$1 (protokol $2); uzantı v$3 (protokol $4). Tarayıcınızın Uzantılar sayfasını açın, Geliştirici modunu etkinleştirin ve bu uzantıyı Güncelle / Yeniden yükle ile yenileyin. Uyumsuzluk sürerse Chat On Steroids'ta Tarayıcı eklentisinin klasörünü aç seçeneğini kullanın ve o klasörü yükleyin. Etkin çalışmaları bittiğinde ChatGPT sekmelerini yeniden yükleyin."
   },
   "popup_yes": {
     "message": "evet"

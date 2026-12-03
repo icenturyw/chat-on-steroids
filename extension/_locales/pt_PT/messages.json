@@ -932,6 +932,12 @@
   "popup_detail_turn_live": {
     "message": "$1 · em direto"
   },
+  "popup_gemini_tools_title": {
+    "message": "Ferramentas MCP locais"
+  },
+  "popup_gemini_tools_hint": {
+    "message": "Numa conversa do Gemini, escreva @ e selecione o conector que adicionou na configuração (Chat On Steroids Core por predefinição). O Gemini usa as ferramentas através da aplicação de computador."
+  },
   "popup_no": {
     "message": "não"
   },

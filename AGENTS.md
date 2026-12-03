@@ -2818,6 +2818,12 @@ browser; the user must use the profile containing the companion. There is no aut
 The popup has no extension-reload action. The temporary debug button, handler and opener
 script are retired; manual extension reload uses the browser's normal extension management.
 
+On a committed Gemini tab the popup shows how to select Core with `@` in Gemini.
+Advanced reports the companion's local bridge status and offers its usual reconnect action.
+Gemini calls Core through Google's servers. The worker returns only the Gemini site and tab
+identity, so the popup has no Gemini recorder, request trace or per-chat connection receipt.
+The popup and worker regression tests cover navigation and delayed bridge or tab replies.
+
 Content↔MAIN messages need the expected source, type, nonce and navigation epoch. MAIN evidence
 is untrusted data, not instructions or filesystem permission. Prefer bounded observations of
 the current document over repeated full Fiber/DOM scans. Shared selectors belong in the DOM

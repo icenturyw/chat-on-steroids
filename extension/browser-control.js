@@ -424,10 +424,13 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     }
     const shot = state.screenshot;
     if (!shot || shot.id !== args.screenshotId || shot.pageId !== state.pageId || shot.fullPage || !Number.isFinite(args.x) || !Number.isFinite(args.y)) error('BROWSER_SCREENSHOT_STALE: coordinate input needs a current viewport screenshotId and x/y.');
-    const metrics = (await send(state,'Page.getLayoutMetrics',{},undefined,command)).cssVisualViewport;
-    if (!metrics || ['pageX','pageY','clientWidth','clientHeight','scale'].some(key => metrics[key] !== shot.viewport[key])) error('BROWSER_VIEWPORT_CHANGED: take another screenshot.');
-    if (args.x >= shot.width || args.y >= shot.height) error('BROWSER_COORDINATES_OUTSIDE_IMAGE');
-    return { x:args.x / shot.scale,y:args.y / shot.scale };
+    const metrics = await send(state,'Page.getLayoutMetrics',{},undefined,command);
+    if (state.screenshot !== shot || !sameViewport(shot.metrics,metrics)) {
+      if (state.screenshot === shot) state.screenshot = null;
+      error('BROWSER_VIEWPORT_CHANGED: take another screenshot.');
+    }
+    if (args.x < 0 || args.y < 0 || args.x >= shot.width || args.y >= shot.height) error('BROWSER_COORDINATES_OUTSIDE_IMAGE');
+    return { x:shot.clip.x + args.x / shot.scale,y:shot.clip.y + args.y / shot.scaleY };
   }
   function keyEvents(chord) {
     if (typeof chord !== 'string' || !chord) error('BROWSER_KEY_REQUIRED');
@@ -505,19 +508,62 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     state.screenshot = null;
     return { tabId:handle(state.tabId),pageId:state.pageId,accepted:true,message:'Input dispatched; observe the page to verify the effect.' };
   }
+  function sameViewport(before,after) {
+    const a = before.cssVisualViewport, b = after.cssVisualViewport;
+    return a && b && ['offsetX','offsetY','pageX','pageY','clientWidth','clientHeight','scale','zoom'].every(key => a[key] === b[key]) &&
+      before.visualViewport?.clientWidth === after.visualViewport?.clientWidth &&
+      before.visualViewport?.clientHeight === after.visualViewport?.clientHeight;
+  }
+  function jpegDimensions(data) {
+    // Read the encoder's frame header. Scaling, DPI and fractional CSS dimensions can round
+    // the two axes differently. Parsing the bounded JPEG avoids decoding a second bitmap.
+    const bytes = atob(data);
+    const u16 = i => (bytes.charCodeAt(i) << 8) | bytes.charCodeAt(i+1);
+    for (let i = 2; u16(0) === 0xffd8 && i+9 <= bytes.length && bytes.charCodeAt(i) === 0xff;) {
+      const marker = bytes.charCodeAt(i+1), length = u16(i+2);
+      if (length < 2 || i+2+length > bytes.length || marker === 0xda) break;
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        const width = u16(i+7), height = u16(i+5);
+        if (width && height) return {width,height};
+        break;
+      }
+      i += 2+length;
+    }
+    error('BROWSER_CAPTURE_DIMENSIONS: screenshot has no readable JPEG dimensions.');
+  }
   async function screenshot(state,args,command) {
     const pageId = state.pageId;
-    const metrics = await send(state,'Page.getLayoutMetrics');
+    state.screenshot = null;
+    const metrics = await send(state,'Page.getLayoutMetrics',{},undefined,command);
     const viewport = metrics.cssVisualViewport;
-    const rect = args.fullPage ? metrics.cssContentSize : {x:viewport.pageX,y:viewport.pageY,width:viewport.clientWidth,height:viewport.clientHeight};
+    if (!viewport) error('BROWSER_CAPTURE_DIMENSIONS: missing CSS viewport metrics.');
+    const requested = args.clip;
+    if (requested && (args.fullPage || ![requested.x,requested.y,requested.width,requested.height].every(Number.isFinite) ||
+        requested.x < 0 || requested.y < 0 || requested.width < 1 || requested.height < 1 ||
+        requested.x >= viewport.clientWidth || requested.y >= viewport.clientHeight)) {
+      error('BROWSER_CLIP_INVALID: choose a positive rectangle starting inside the visible viewport.');
+    }
+    const clip = requested ? {x:requested.x,y:requested.y,width:Math.min(requested.width,viewport.clientWidth-requested.x),
+      height:Math.min(requested.height,viewport.clientHeight-requested.y)} : {x:0,y:0,width:viewport.clientWidth,height:viewport.clientHeight};
+    const rect = args.fullPage ? metrics.cssContentSize : {...clip,x:viewport.pageX+clip.x,y:viewport.pageY+clip.y};
     if (!(rect.width > 0 && rect.height > 0) || rect.width > 100000 || rect.height > 100000) error('BROWSER_CAPTURE_DIMENSIONS');
-    const scale = Math.min(1,1600/Math.max(rect.width,rect.height));
-    const width = Math.round(rect.width*scale),height = Math.round(rect.height*scale);
-    const result = await send(state,'Page.captureScreenshot',{format:'jpeg',quality:80,fromSurface:true,captureBeyondViewport:args.fullPage === true,clip:{...rect,scale}},undefined,command);
+    if (requested && (viewport.scale !== 1 || viewport.offsetX || viewport.offsetY)) {
+      error('BROWSER_CLIP_UNAVAILABLE: reset pinch zoom before taking a viewport crop.');
+    }
+    // CDP capture clips use device-independent pixels. Input, the DOM and our public clip
+    // use CSS pixels. Page zoom converts CSS to DIP; monitor DPI affects the emitted raster.
+    const zoom = viewport.zoom ?? 1;
+    const pixelsPerCss = metrics.visualViewport?.clientWidth / viewport.clientWidth || zoom;
+    const captureScale = Math.min(1,1600/(Math.max(rect.width,rect.height)*pixelsPerCss));
+    const result = await send(state,'Page.captureScreenshot',{format:'jpeg',quality:80,fromSurface:true,captureBeyondViewport:args.fullPage === true,
+      clip:{x:rect.x*zoom,y:rect.y*zoom,width:rect.width*zoom,height:rect.height*zoom,scale:captureScale}},undefined,command);
+    if (!args.fullPage && !sameViewport(metrics,await send(state,'Page.getLayoutMetrics',{},undefined,command))) error('BROWSER_VIEWPORT_CHANGED: take another screenshot.');
     if (state.pageId !== pageId) error('BROWSER_PAGE_STALE: screenshot crossed navigation.');
     if (!result.data || result.data.length > 1_600_000) error('BROWSER_SCREENSHOT_TOO_LARGE');
-    const shot = {id:id(),pageId,width,height,scale,viewport,fullPage:args.fullPage === true}; state.screenshot = shot;
-    return { value:{tabId:handle(state.tabId),pageId,screenshotId:shot.id,width,height,scale,fullPage:shot.fullPage},image:{mimeType:'image/jpeg',data:result.data} };
+    const {width,height} = jpegDimensions(result.data);
+    const scale = width/rect.width, scaleY = height/rect.height;
+    const shot = {id:id(),pageId,width,height,scale,scaleY,metrics,clip,fullPage:args.fullPage === true}; state.screenshot = shot;
+    return { value:{tabId:handle(state.tabId),pageId,screenshotId:shot.id,width,height,scale,scaleY,fullPage:shot.fullPage,...(requested ? {clip} : {})},image:{mimeType:'image/jpeg',data:result.data} };
   }
   const streamCurrent = (state,row,capture) => tabs.get(state.tabId) === state &&
     state.networkEpoch === row.networkEpoch && state.network.get(row.requestId) === row && state.streams.get(row.requestId) === capture;

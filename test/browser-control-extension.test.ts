@@ -15,7 +15,7 @@ async function fixture(owner = 'A', protectedPage = true) {
     scripting:{executeScript:vi.fn(async(_args:unknown)=>[{frameId:0,documentId:String(randomUUID()),result:{text:'Visible update',refs:[],elements:0}}])},
     debugger:{attach:vi.fn(async()=>{}),detach:vi.fn(async()=>{}),sendCommand:vi.fn(async()=>({}))}
   };
-  const create = runInNewContext(`${source};createBrowserControl`, {browserPage:()=>{},crypto:{randomUUID},navigator:{userAgent:'Chrome'},setTimeout,clearTimeout,TextEncoder,URL});
+  const create = runInNewContext(`${source};createBrowserControl`, {browserPage:()=>{},crypto:{randomUUID},navigator:{userAgent:'Chrome'},setTimeout,clearTimeout,TextEncoder,URL,atob});
   const transport = vi.fn(async()=>({ok:true,data:{allowed:true,epoch:'epoch',policy:{read:true,write:true},requests:[]}}));
   const control = create(chrome,transport,()=>protectedPage);
   await control.pump();
@@ -23,6 +23,43 @@ async function fixture(owner = 'A', protectedPage = true) {
   return {chrome,control,command,transport};
 }
 afterEach(()=>vi.useRealTimers());
+
+describe('viewport screenshot coordinate custody',()=>{
+  it('captures the visible CSS rectangle at the current zoom and measures the actual JPEG axes',async()=>{
+    const {chrome,control,command}=await fixture('A',false);
+    const viewport={pageX:20,pageY:800,clientWidth:400,clientHeight:300,scale:1,zoom:1.25};
+    // An encoder frame header with a 101×51 bitmap for a 50×25 CSS region.
+    const data=Buffer.from([255,216,255,192,0,11,8,0,51,0,101,1,1,17,0,255,217]).toString('base64');
+    const cdp=vi.fn(async(_target:unknown,method:string,_params:unknown)=>{
+      if(method==='Page.getLayoutMetrics') return {cssVisualViewport:{...viewport},visualViewport:{clientWidth:800,clientHeight:600}};
+      if(method==='Page.captureScreenshot') return {data};
+      return {};
+    });
+    chrome.debugger.sendCommand=cdp as typeof chrome.debugger.sendCommand;
+    const capture=()=>control.execute({...command('list'),tool:'browser_screenshot',args:{tabId:17,clip:{x:350,y:275,width:80,height:35}}});
+    for(const action of ['click','hover','scroll','drag']){
+      const {value}=await capture();
+      expect(value).toMatchObject({width:101,height:51,clip:{x:350,y:275,width:50,height:25},scale:101/50,scaleY:51/25});
+      expect(cdp).toHaveBeenCalledWith({tabId:17},'Page.captureScreenshot',expect.objectContaining({
+        clip:{x:370*1.25,y:1075*1.25,width:62.5,height:31.25,scale:1},captureBeyondViewport:false
+      }));
+      const args={tabId:17,pageId:value.pageId,screenshotId:value.screenshotId,action,x:50.5,y:25.5,toX:0,toY:0};
+      await control.execute({...command('list'),tool:'browser_action',args});
+      expect(cdp).toHaveBeenCalledWith({tabId:17},'Input.dispatchMouseEvent',expect.objectContaining({
+        type:action==='scroll'?'mouseWheel':'mouseMoved',x:375,y:287.5
+      }));
+      if(action==='drag') expect(cdp).toHaveBeenCalledWith({tabId:17},'Input.dispatchMouseEvent',expect.objectContaining({type:'mouseReleased',x:350,y:275}));
+      await expect(control.execute({...command('list'),tool:'browser_action',args})).rejects.toThrow('BROWSER_SCREENSHOT_STALE');
+    }
+    const {value}=await capture();
+    const action={...command('list'),tool:'browser_action',args:{tabId:17,pageId:value.pageId,screenshotId:value.screenshotId,action:'click',x:0,y:0}};
+    await expect(control.execute({...action,args:{...action.args,x:101}})).rejects.toThrow('BROWSER_COORDINATES_OUTSIDE_IMAGE');
+    viewport.pageY++;
+    await expect(control.execute(action)).rejects.toThrow('BROWSER_VIEWPORT_CHANGED');
+    viewport.pageY--;
+    await expect(control.execute(action)).rejects.toThrow('BROWSER_SCREENSHOT_STALE');
+  });
+});
 
 describe('browser extension release custody',()=>{
   it('reads an unclaimed protected tab without attaching, detaching or taking input ownership',async()=>{

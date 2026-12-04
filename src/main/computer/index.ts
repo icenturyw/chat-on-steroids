@@ -104,6 +104,8 @@ export interface UiElementInfo {
   name: string;
   role: string;
   automationId: string;
+  /** Complete text from one explicitly queried, non-password edit. */
+  value?: string;
   enabled: boolean;
   offscreen: boolean;
   bounds: Rect;
@@ -828,12 +830,13 @@ async function sendHelperRequest(request: Record<string, unknown>, expected?: Ex
   });
 }
 
-function runHelper(request: Record<string, unknown>, expected?: ExpectedHelper): Promise<Record<string, any>> {
+function runHelper(request: Record<string, unknown>, expected?: ExpectedHelper, signal?: AbortSignal): Promise<Record<string, any>> {
   const queuedAt = Date.now();
   const operation = typeof request['op'] === 'string' ? request['op'] : 'unknown';
   const result = helperQueue.then(async () => {
     const startedAt = Date.now();
     try {
+      signal?.throwIfAborted();
       return await sendHelperRequest(request, expected);
     } finally {
       logInfo(
@@ -1065,6 +1068,7 @@ async function findUiLocked(
       name: String(item['name'] ?? ''),
       role: String(item['role'] ?? ''),
       automationId: String(item['automationId'] ?? ''),
+      ...(typeof item['value'] === 'string' && item['value'].length <= 4096 ? { value: item['value'] } : {}),
       enabled: item['enabled'] === true,
       offscreen: item['offscreen'] === true,
       bounds,
@@ -1090,6 +1094,14 @@ async function findUiLocked(
   const focused = raw.findIndex(item => item['runtimeKey'] === reply['focused_element']);
   if (focused >= 0) context.focusedElement = elements[focused]!.ref;
   return { window: windowId, snapshotId, elements, ...(Object.keys(context).length > 0 ? { accessibility: context } : {}) };
+}
+
+export async function readWindowValue(window: { app: string; id: number }, query: string, signal: AbortSignal): Promise<{
+  window: WindowInfo; element: { role: string; name: string; automation_id: string }; value: string; identity: string;
+} | null> {
+  const reply = await runHelper({ op: 'read_window_value', id: window.id, app: window.app, query }, undefined, signal);
+  if (!reply.window || !reply.identity || typeof reply.value !== 'string' || reply.value.length > 4096 || !reply.row) return null;
+  return { window: reply.window, element: reply.row, value: reply.value, identity: generationOfReply(reply) + ':' + reply.identity };
 }
 
 export async function getWindowState(opts: {

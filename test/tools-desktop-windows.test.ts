@@ -76,9 +76,9 @@ describe('Windows Desktop public registrar', () => {
     }
   });
 
-  it('publishes the 13 Window2 operations and separately permissioned clipboard access', () => {
-    expect([...surface().tools.keys()].sort()).toEqual(['activate_window', 'click', 'drag', 'get_window', 'get_window_state', 'launch_app', 'list_apps', 'list_windows', 'perform_secondary_action', 'press_key', 'read_clipboard', 'scroll', 'set_value', 'type_text', 'write_clipboard']);
-    expect([...surface({ control: false, clipboardRead: false, clipboardWrite: false }).tools.keys()].sort()).toEqual(['get_window', 'get_window_state', 'list_apps', 'list_windows']);
+  it('publishes the 14 Window2 operations and separately permissioned clipboard access', () => {
+    expect([...surface().tools.keys()].sort()).toEqual(['activate_window', 'click', 'drag', 'get_window', 'get_window_state', 'launch_app', 'list_apps', 'list_windows', 'perform_secondary_action', 'press_key', 'read_clipboard', 'scroll', 'set_value', 'type_text', 'verify_state', 'write_clipboard']);
+    expect([...surface({ control: false, clipboardRead: false, clipboardWrite: false }).tools.keys()].sort()).toEqual(['get_window', 'get_window_state', 'list_apps', 'list_windows', 'verify_state']);
   });
 
   it('uses live permissions and checks multiline clipboard permission before any native work', async () => {

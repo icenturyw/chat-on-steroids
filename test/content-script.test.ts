@@ -487,6 +487,136 @@ function announcement(document: Document, options: { field?: boolean; heading?: 
   return dialog;
 }
 
+describe('native Web chat rename', () => {
+  it.each(['saved', 'sibling-editor', 'stale-tab-title', 'marked-web-edited', 'unrelated-editor', 'web-edited', 'app-canceled', 'navigated', 'returned-to-chat', 'disabled-during-proof', 'other-account', 'account-switched', 'workspace-chat', 'overlong-title'])('uses only the exact native editor (%s)', async scenario => {
+    const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const destination = '11111111-2222-3333-4444-555555555555';
+    const nativeSave = vi.fn();
+    const authorize = vi.fn(() => {
+      if (scenario === 'navigated') live!.window.history.replaceState(null, '', '/c/' + destination);
+      return { ok: scenario !== 'app-canceled' && !(scenario === 'disabled-during-proof' && checks > 1) };
+    });
+    live = await harness(undefined, { web_chat_rename_commit: authorize }, (document, dom) => {
+      const previous = ['web-edited', 'marked-web-edited'].includes(scenario) ? 'Web edit' : 'Before';
+      const staleTabTitle = ['stale-tab-title', 'marked-web-edited'].includes(scenario);
+      const usesSiblingEditor = staleTabTitle || scenario === 'sibling-editor' || scenario === 'unrelated-editor';
+      document.title = staleTabTitle ? 'An earlier conversation - ChatGPT' : previous + ' - ChatGPT';
+      document.body.insertAdjacentHTML('beforeend',
+        `<nav><div class="chat-row"><a data-sidebar-item="true" href="/c/${id}"><span dir="auto">${previous}</span>
+        <button data-testid="history-item-0-options" aria-expanded="false" aria-controls="options" aria-haspopup="menu"></button>
+        </a></div></nav>`);
+      const row = document.querySelector('nav a')!;
+      const wrapper = row.closest('.chat-row')!;
+      const label = row.querySelector('span')!;
+      const trigger = row.querySelector('button')!;
+      const shown = () => [{ width: 100, height: 20 }] as unknown as DOMRectList;
+      row.getClientRects = shown;
+      trigger.getClientRects = shown;
+      if (usesSiblingEditor) {
+        wrapper.append(trigger);
+        wrapper.setAttribute('role', 'group');
+        // The real sidebar nests the link four levels down within the accessible row.
+        for (let depth = 0; depth < 3; depth++) {
+          const container = document.createElement('div');
+          row.replaceWith(container);
+          container.append(row);
+        }
+        trigger.removeAttribute('data-testid');
+        trigger.removeAttribute('aria-controls');
+        trigger.id = 'chat-options-trigger';
+      }
+      if (staleTabTitle) {
+        wrapper.setAttribute('data-sidebar-archive-chatgpt-id', id);
+        wrapper.getClientRects = shown;
+        row.setAttribute('aria-current', 'page');
+      }
+      if (scenario === 'unrelated-editor') {
+        const unrelated = document.createElement('input');
+        unrelated.value = previous;
+        unrelated.getClientRects = shown;
+        wrapper.append(unrelated);
+        unrelated.focus();
+      }
+      trigger.addEventListener(usesSiblingEditor ? 'click' : 'pointerdown', () => {
+        trigger.setAttribute('aria-expanded', 'true');
+        document.body.insertAdjacentHTML('beforeend',
+          usesSiblingEditor
+            ? '<div id="options" role="menu"><button role="menuitem"><span>Renombrar</span><span aria-hidden="true">R</span></button></div>'
+            : '<div id="options" role="menu"><div role="menuitem">Cambiar nombre</div></div>');
+        const menu = document.querySelector<HTMLElement>('#options')!;
+        if (usesSiblingEditor) menu.setAttribute('aria-labelledby', trigger.id);
+        const item = menu.querySelector<HTMLElement>('[role="menuitem"]')!;
+        menu.getClientRects = shown;
+        item.getClientRects = shown;
+        item.addEventListener('click', () => {
+          menu.remove();
+          trigger.setAttribute('aria-expanded', 'false');
+          if (scenario === 'unrelated-editor') return;
+          const input = document.createElement('input');
+          input.value = previous;
+          input.getClientRects = shown;
+          const displaced = usesSiblingEditor ? row : label;
+          displaced.replaceWith(input);
+          input.focus();
+          input.addEventListener('keydown', event => {
+            if (event.key === 'Escape') input.replaceWith(displaced);
+            if (event.key !== 'Enter') return;
+            nativeSave(input.value);
+            label.textContent = input.value;
+            if (!staleTabTitle) document.title = input.value + ' - ChatGPT';
+            input.replaceWith(displaced);
+          });
+        });
+      });
+      expect(dom.window.location.pathname).toBe('/c/' + id);
+    });
+    const accountKey = 'a'.repeat(64);
+    let checks = 0;
+    const page = live.window;
+    const originalPost = page.postMessage.bind(page);
+    page.postMessage = ((message: { source?: string; nonce?: string }, origin: string) => {
+      if (message?.source !== 'clf-rename-account-ask') return originalPost(message, origin);
+      checks++;
+      if (scenario === 'returned-to-chat' && checks === 1) {
+        page.history.replaceState(null, '', '/c/' + destination);
+        live!.hook.observe();
+        page.history.replaceState(null, '', '/c/' + id);
+        live!.hook.observe();
+      }
+      const different = scenario === 'other-account' || scenario === 'account-switched' && checks > 1;
+      page.dispatchEvent(new page.MessageEvent('message', { source: page as unknown as Window, origin: 'https://chatgpt.com',
+        data: { source: 'clf-rename-account-reply', nonce: message.nonce,
+          proof: scenario === 'workspace-chat' ? { reason: 'workspace-chat' } : { accountKey: different ? 'b'.repeat(64) : accountKey } } }));
+    }) as typeof page.postMessage;
+    expect(await live.runtimeMessage({ type: 'clf-page-checks' })).toMatchObject({ renameControl: true });
+    expect(live.document.querySelector('#options')).toBeNull();
+    if (scenario === 'stale-tab-title') {
+      expect(await live.runtimeMessage({ type: 'clf-check-web-chat-title', conversationId: id, accountProof: true }))
+        .toEqual({ title: 'Before', accountKey });
+    }
+    if (scenario === 'workspace-chat') {
+      expect(await live.runtimeMessage({ type: 'clf-check-web-chat-title', conversationId: id, accountProof: true }))
+        .toEqual({ title: null, reason: 'workspace-chat' });
+    }
+    const result = await live.runtimeMessage({ type: 'clf-rename-web-chat', id, conversationId: id,
+      expectedTitle: 'Before', accountKey, title: scenario === 'overlong-title' ? 'x'.repeat(121) : 'trash to empire',
+      expiresAt: live.window.Date.now() + 15_000 });
+    if (['saved', 'sibling-editor', 'stale-tab-title'].includes(scenario)) {
+      expect(result).toEqual({ title: 'trash to empire' });
+      expect(nativeSave).toHaveBeenCalledExactlyOnceWith('trash to empire');
+    } else {
+      const reason = ['web-edited', 'marked-web-edited'].includes(scenario) ? 'title-changed'
+        : scenario === 'unrelated-editor' ? 'native-editor-unavailable'
+        : scenario === 'workspace-chat' ? 'workspace-chat'
+        : ['other-account', 'account-switched'].includes(scenario) ? 'account-mismatch' : 'rename-canceled';
+      expect(result).toMatchObject({ reason });
+      expect(nativeSave).not.toHaveBeenCalled();
+    }
+    expect(authorize).toHaveBeenCalledTimes(['web-edited', 'marked-web-edited', 'unrelated-editor', 'other-account',
+      'account-switched', 'workspace-chat', 'returned-to-chat', 'overlong-title'].includes(scenario) ? 0 : 1);
+  });
+});
+
 describe('one synchronous page snapshot per observer turn', () => {
   it.each([true, false])('resets a completed idle conversation only through native New Chat (control=%s)', async available => {
     live = await harness(undefined, {}, (document, dom) => {
@@ -3725,8 +3855,92 @@ describe('desktop input delivery and helper ownership', () => {
     expect(live.sent.filter(message => message.type === 'ack' && message.id === commandId)).toContainEqual(
       expect.objectContaining({ status: 'sent', conversationId: destination })
     );
-    // The command ACK, not a guessed session merge, commits via the existing bridge owner checks.
-    expect(commits).toBe(0);
+    const checkpointAt = live.sent.findIndex(message =>
+      message.type === 'compact' && message.destinationMessageId === questionId);
+    const ackAt = live.sent.findIndex(message => message.type === 'ack' && message.id === commandId);
+    expect(commits).toBe(1);
+    expect(checkpointAt).toBeGreaterThanOrEqual(0);
+    expect(checkpointAt).toBeLessThan(ackAt);
+  });
+
+  it.each(['slow', 'reload'] as const)('recovers an exact Resume receipt when the checkpoint is lost (%s)', async mode => {
+    const commandId = 'cmd-resume-checkpoint-lost';
+    const token = '0123456789abcdef0123456789abcdef';
+    const messageId = '6ac024bb-486c-83e8-bf8e-4be1147847d5';
+    const prompt = `[[CLF-RESUME:${token}]]
+
+Continue the original task.`;
+    const committed = { ok: true, data: { committed: true, conversationId: chatA, commandId } };
+    let clicks = 0;
+    let expireCheckpoint: (() => void) | undefined;
+    let replyToCheckpoint!: (value: unknown) => void;
+    const stalledCheckpoint = new Promise(resolve => { replyToCheckpoint = resolve; });
+    const acknowledgements = (page: Harness) =>
+      page.sent.filter(message => message.type === 'ack' && message.id === commandId);
+    live = await harness(`https://chatgpt.com/?clf=${commandId}`, {
+      redeem: () => ({ ok: true, command: { id: commandId, type: 'resume', text: prompt, agent: null } }),
+      compact: message => message.destinationMessageId ? stalledCheckpoint : { ok: true },
+      ack: () => ({ ok: true })
+    }, (document, dom) => {
+      document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
+        clicks++;
+        const window = document.defaultView!;
+        const setTimeout = window.setTimeout.bind(window);
+        window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+          if (ms === 2_000 && typeof fn === 'function') {
+            expireCheckpoint = () => fn(...args);
+            return 0;
+          }
+          return setTimeout(fn, ms, ...args);
+        }) as typeof window.setTimeout;
+        window.dispatchEvent(new window.MessageEvent('message', {
+          source: window, origin: 'https://chatgpt.com',
+          data: { type: 'cos-send-request', messageIds: [messageId], observedAt: Date.now() }
+        }));
+        dom.reconfigure({ url: `https://chatgpt.com/c/${chatA}` });
+        document.querySelector('#prompt-textarea')!.textContent = '';
+      });
+    }, false, true);
+    await settle(1500);
+    live.hook.observe();
+    await settle(1000);
+    const firstPage = live;
+    expect(firstPage.sent.filter(message => message.type === 'compact' && message.destinationMessageId))
+      .toEqual([expect.objectContaining({ token, conversationId: chatA, destinationMessageId: messageId })]);
+    expect(acknowledgements(firstPage)).toEqual([]);
+
+    if (mode === 'slow') {
+      expect(expireCheckpoint).toBeTypeOf('function');
+      firstPage.advance(1_999);
+      expect(acknowledgements(firstPage)).toEqual([]);
+      firstPage.advance(1);
+      expireCheckpoint!();
+      await settle();
+      expect(acknowledgements(firstPage)).toEqual([
+        expect.objectContaining({ status: 'sent', conversationId: chatA })
+      ]);
+      replyToCheckpoint(committed);
+      await settle();
+      expect(acknowledgements(firstPage)).toHaveLength(1);
+    } else {
+      const storageKey = 'clf-resume-goal-v1';
+      const pending = firstPage.document.defaultView!.sessionStorage.getItem(storageKey);
+      expect(JSON.parse(pending!)).toMatchObject({ conversationId: chatA, commandId });
+      firstPage.close();
+      live = await harness(`https://chatgpt.com/c/${chatA}`, {
+        compact: message => message.destinationMessageId === messageId ? committed : { ok: false }
+      }, document => document.defaultView!.sessionStorage.setItem(storageKey, pending!));
+      const section = userTurn(live.document, 'restored-resume', prompt, { sent: false });
+      await bindFiberTurns([{ section, turn: { turnId: 'restored-resume', messages: [
+        { role: 'user', stable: true, messageId, rawMessageId: messageId, rawText: prompt }
+      ] } }]);
+      await live.hook.flush();
+      expect(live.sent.filter(message => message.type === 'compact' && message.destinationMessageId))
+        .toEqual([expect.objectContaining({ token, conversationId: chatA, destinationMessageId: messageId })]);
+      expect(live.sent.filter(message => message.type === 'redeem' || message.type === 'ack')).toEqual([]);
+      expect(acknowledgements(firstPage)).toEqual([]);
+    }
+    expect(clicks).toBe(1);
   });
 
   it('reads canonical Markdown for a pending fresh send even when native generation already ended', async () => {
@@ -4622,9 +4836,10 @@ describe('page checks for the diagnostics report', () => {
     live = await harness();
     live.document.documentElement.lang = 'es';
     const answer = await live.runtimeMessage({ type: 'clf-page-checks' }) as Record<string, unknown>;
-    expect(Object.keys(answer).sort()).toEqual(['composer', 'language', 'modelMenu', 'plusMenu', 'sendArea']);
+    expect(Object.keys(answer).sort()).toEqual(['composer', 'language', 'modelMenu', 'plusMenu', 'renameControl', 'sendArea']);
     expect(answer.language).toBe('es');
     for (const key of ['composer', 'sendArea', 'modelMenu', 'plusMenu']) expect(typeof answer[key]).toBe('boolean');
+    expect(answer.renameControl).toBe(false);
   });
 });
 
@@ -18778,11 +18993,13 @@ describe('the fresh chat the app opened', () => {
     const parent = editor.parentElement!;
     editor.remove();
     try {
-      // The first bound is about 10 s of page time (100 ms here); the composer comes at 150 ms, inside what the
-      // `composer` report grants (about 40 s) and past what the page redeemed with.
+      // The first bound is about 10 s of page time (100 ms here) and the `composer` report grants about 40 s (400 ms).
+      // The composer comes at 250 ms: 150 ms past the first bound and 150 ms inside the granted one, so a slow
+      // runner that runs the page's timers late by tens of milliseconds cannot move it across either (it came at
+      // 150 ms, 50 ms past the bound, and failed that way on a loaded macOS runner on 2026-12-02).
       release({ ok: true, command: { id: 'cmd-late-composer', type: 'worker', text: 'Worker task for a late composer',
         agent: 'worker-1', expiresAt: live.window.Date.now() + 30_000 } });
-      globalThis.setTimeout(() => parent.prepend(editor), 150);
+      globalThis.setTimeout(() => parent.prepend(editor), 250);
       await vi.waitFor(() => expect(live!.sent.filter((message) => message.type === 'ack')).toContainEqual(expect.objectContaining({
         id: 'cmd-late-composer', status: granted ? 'sent' : 'failed' })), { timeout: 10_000, interval: 20 });
       expect(submitted === 'Worker task for a late composer').toBe(granted);

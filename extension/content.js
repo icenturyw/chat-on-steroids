@@ -12991,22 +12991,6 @@
     agent = boot.agent || null;
     agentCommandId = agent && typeof boot.id === 'string' ? boot.id : null;
 
-    // A resume is committed from its unique server-authored marker: refreshFiber() performs that
-    // commit before ordinary journal events, which also prevents a shadow session from claiming
-    // chat B. But that commit needs this page to find the marked message, and on 2026-09-02 it
-    // never did: the brief was sent, the prime in chat B read its predecessor session and went
-    // to work, and the marker was never redeemed — so the session stayed on chat A, chat B was
-    // refused AGENTS_BUSY as a stranger, and the loop was dead until the user noticed. So the
-    // id this send produces is reported like a worker's, below, and the app commits from the
-    // ACK exactly as it does from the marker; whichever arrives first wins, the other is
-    // already committed. The journal gate is released when the app's own feed says this chat
-    // is the resume destination — see pullActivity — not here, because this ACK's reply is the
-    // outbox's, not the app's.
-    if (boot.type === 'resume') {
-      const found = bootstrapConversation();
-      if (found) rememberResumeGoalPending(found, boot.id);
-    }
-
     // A revival already names and repeatedly proved the exact conversation before the send.
     // Once ChatGPT accepts that user message there is nothing left to discover, and waiting on
     // a 500 ms timer creates a duplicate-delivery window in background tabs: the page can reload
@@ -13026,13 +13010,44 @@
     // already present. Reuse the receipt observer and the same 40s ceiling instead.
     // The route and exact submitted user row must agree for workers as for resumes;
     // a missing receipt is still ambiguous and cannot report a successful binding.
-    let found = null;
-    do {
+    const earlyResume = boot.type === 'resume' ? bootstrapConversation() : null;
+    // Keep an already proved receipt's Goal recovery hint even if reporting expires here.
+    if (earlyResume) rememberResumeGoalPending(earlyResume, boot.id);
+    let found = earlyResume;
+    while (!found && reportingBootstrap()) {
       found = await waitPageView(bootstrapConversation, reportingBootstrap,
         boot.type === 'worker' ? 40000 : Math.min(40000, commandWaitMs(40000, 2_000)));
-    } while (!found && boot.type === 'worker' && alive && reportingBootstrap() && Date.now() < reportBy);
+      if (boot.type !== 'worker' || !alive || Date.now() >= reportBy) break;
+    }
     if (!found || !reportingBootstrap()) return;
-    if (boot.type === 'resume') rememberResumeGoalPending(found, boot.id);
+    if (boot.type === 'resume') {
+      if (!earlyResume) rememberResumeGoalPending(found, boot.id);
+      // Commit the exact native receipt before the ACK so the first tools and journal can
+      // use the transferred session. The ACK remains the fallback if /compact is delayed.
+      const current = () => reportingBootstrap() && CLF_DOM.conversationId() === found &&
+        acceptedBootstrap?.conversationId === found && acceptedBootstrap.epoch === epoch;
+      if (current()) {
+        let deadline;
+        const waitForCheckpoint = new Promise(resolve => {
+          deadline = setTimeout(() => {
+            console.info('[CoS] Resume checkpoint still pending after 2 s; sending the command ACK.');
+            resolve(null);
+          }, 2_000);
+        });
+        const checkpoint = await Promise.race([
+          ask({
+            type: 'compact',
+            conversationId: found,
+            token: resumeMarker[2],
+            destinationMessageId: acceptedBootstrap.messageId
+          }, current),
+          waitForCheckpoint
+        ]).finally(() => clearTimeout(deadline));
+        if (!alive || CLF_DOM.conversationId() !== found) return;
+        if (current() && checkpoint?.ok === true && checkpoint.data?.committed === true &&
+            checkpoint.data.conversationId === found) releaseContinuationJournal();
+      }
+    }
     const report = { type: 'ack', id: boot.id, status: 'sent', conversationId: found, agent, client: RUN_ID };
     let acknowledged = await ask(report);
     // No answer means the extension's worker did not take it (stopped or restarting), not a refusal:
@@ -14288,7 +14303,7 @@
       const leftover = !ownResidue && ownLeftover();
       if ((!ownsFreshPage() && CLF_DOM.composerText(composer).trim() && !ownResidue && !leftover) || CLF_DOM.hasComposerAttachments()) return fail(t(
         'content_delivery_existing_draft',
-        'ChatGPT already contains an unsent draft. Send or clear that draft in Chrome before trying again.'
+        'ChatGPT already contains an unsent draft. Send or clear that draft in this browser before trying again.'
       ));
       if (message.directTurn) {
         // The offer only wakes this document. The just-committed outbox claim names the exact turn
@@ -14642,6 +14657,64 @@
       void check();
     });
   }
+
+  /** The page's own editor saves the title. The companion makes no provider API calls here. */
+  async function renameWebChatFromMenu(request) {
+    const { id, conversationId: target, expectedTitle, accountKey, title, expiresAt } = request;
+    const startEpoch = epoch;
+    const samePage = () => alive && epoch === startEpoch && conversationId === target && CLF_DOM.conversationId() === target;
+    const current = () => samePage() && Date.now() < expiresAt;
+    if (!current() || typeof title !== 'string' || !title.trim() || title.length > 120 ||
+        typeof expectedTitle !== 'string' || !expectedTitle || typeof id !== 'string') return { reason: 'rename-canceled' };
+    const accountFailure = async () => {
+      const proof = await CLF_DOM.readRenameAccount(target);
+      if (!proof.accountKey || typeof accountKey !== 'string') return proof.reason ?? 'account-unconfirmed';
+      return proof.accountKey === accountKey ? null : 'account-mismatch';
+    };
+    const invalidAccount = await accountFailure();
+    if (invalidAccount) return { reason: invalidAccount };
+    if (!current()) return { reason: 'rename-canceled' };
+    const observed = CLF_DOM.nativeConversationTitle(target);
+    if (observed === title) return { title };
+    if (observed !== expectedTitle) return { reason: observed ? 'title-changed' : 'title-unconfirmed' };
+    const control = CLF_DOM.nativeChatRenameControl(target, expectedTitle);
+    if (!control) return { reason: 'native-trigger-unavailable' };
+    const { trigger, row } = control;
+    trigger.click();
+    const menuItem = () => CLF_DOM.nativeChatRenameItem(trigger);
+    let item = await waitPageView(menuItem, current, 700);
+    if (!item && current() && trigger.getAttribute('aria-expanded') === 'false' &&
+        CLF_DOM.nativeChatRenameControl(target, expectedTitle)?.trigger === trigger) {
+      // Some native triggers open on click, others on pointerdown. Only try pointerdown while
+      // the same trigger is still closed so it cannot toggle a menu that already opened.
+      trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+      item = await waitPageView(menuItem, current, 700);
+    }
+    if (!item) return { reason: 'native-menu-unavailable' };
+    if (!current()) return { reason: 'rename-canceled' };
+    // A modal menu can hide the sidebar from accessibility queries. The editor
+    // still has to appear within the same row and contain the expected title.
+    const menuTitle = CLF_DOM.nativeConversationTitle(target);
+    if (menuTitle && menuTitle !== expectedTitle) return { reason: 'title-changed' };
+    const previousInputs = new Set(row.querySelectorAll('input'));
+    item.click();
+    const editor = () => CLF_DOM.nativeChatRenameInput(row, target, expectedTitle, previousInputs);
+    const input = await waitPageView(editor, current, 1000);
+    if (!input) return { reason: 'native-editor-unavailable' };
+    const invalidAtSave = current() ? await accountFailure() : null;
+    const accepted = !invalidAtSave && current() && editor() === input
+      ? await ask({ type: 'web_chat_rename_commit', id }, current) : null;
+    if (invalidAtSave || !current() || editor() !== input || accepted?.ok !== true) {
+      if (samePage() && editor() === input) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      return { reason: invalidAtSave ?? 'rename-canceled' };
+    }
+    if (!CLF_DOM.fillNativeTextInput(input, title) || !current() || !input.isConnected || document.activeElement !== input) {
+      return { reason: 'native-input-rejected' };
+    }
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+    const confirmed = await waitPageView(() => CLF_DOM.nativeConversationTitle(target) === title, current, 2000);
+    return confirmed ? { title } : { reason: 'native-rename-unconfirmed' };
+  }
   /**
    * Measured 2026-09-27 on ChatGPT's plugin page: the connector and its tools render about
    * 100 ms before the "Refresh tools" control, and the page keeps loading for a moment after
@@ -14723,7 +14796,7 @@
         form = await waitPageView(() => CLF_DOM.projectCreateForm(), marked, 8_000, 250);
       }
       if (!form) return fail('ChatGPT did not open its Create project dialog');
-      if (!CLF_DOM.fillProjectName(form.input, request.name)) return fail('The Project name could not be entered');
+      if (!CLF_DOM.fillNativeTextInput(form.input, request.name)) return fail('The Project name could not be entered');
       const ready = await waitPageView(() => { const now = CLF_DOM.projectCreateForm(); return now && !now.submit.disabled && now.input.value === request.name ? now : null; }, marked, 5_000, 250);
       if (!ready) return fail('ChatGPT did not accept the Project name');
       // The Projects ChatGPT already lists: the new one's id must not be among them, so another
@@ -15095,9 +15168,20 @@
         return true;
       }
       if (message.type === 'clf-check-web-chat-title') {
-        sendResponse({ title: alive && conversationId === message.conversationId
-          ? CLF_DOM.confirmedConversationTitle(message.conversationId) : null });
+        const current = () => alive && conversationId === message.conversationId;
+        if (message.accountProof === true) {
+          void CLF_DOM.readRenameAccount(message.conversationId).then(proof => {
+            const confirmed = proof.accountKey && current() ? CLF_DOM.nativeConversationTitle(message.conversationId) : null;
+            sendResponse(confirmed ? { title: confirmed, accountKey: proof.accountKey } : { title: null, reason: proof.reason });
+          }).catch(() => sendResponse({ title: null, reason: 'account-unconfirmed' }));
+          return true;
+        }
+        sendResponse({ title: current() ? CLF_DOM.confirmedConversationTitle(message.conversationId) : null });
         return false;
+      }
+      if (message.type === 'clf-rename-web-chat') {
+        void renameWebChatFromMenu(message).then(sendResponse).catch(() => sendResponse({ reason: 'native-rename-unavailable' }));
+        return true;
       }
       if (message.type === 'clf-image-export') {
         void exportNativeImage(message).then(sendResponse).catch(() => sendResponse({ error: 'fetch_failed' }));

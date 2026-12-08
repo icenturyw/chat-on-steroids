@@ -107,12 +107,14 @@ What every PR needs:
 15. **Docs with contracts.** A change to the preload API, IPC handlers or `src/shared` types updates the matching part of [`AGENTS.md`](AGENTS.md) in the same PR, or states `No contract change: <reason>`. The same applies to new recorded fields, bridge routes and extension messages.
 16. **Maintainer edits allowed.** Keep "Allow edits by maintainers" on, so a maintainer can make a small fix before merging instead of another review round. Your authorship stays. It is not a way to leave work unfinished.
 17. **No stacks out of order.** A PR that builds on another one says `Depends on #N` and stays a draft until #N is merged; then rebase it on `main`.
+18. **No AI-tool trailer in commits.** A commit message has no `Co-Authored-By` trailer that names an AI tool or its address (for example `Co-Authored-By: Claude Code <noreply@anthropic.com>`) and no "Generated with …" footer. AI-assisted work is welcome, and you stay the author and answer for every line. The trailer adds no credit, and `main` carries none. Human co-authors stay, as described under [Credit and attribution](#credit-and-attribution). If a commit has such a trailer, amend it and force-push, or say so on the PR and a maintainer does it on your branch (rule 16).
 
 What reviews look for, beyond the checks:
 
 - **Every change serves the linked issue.** No extra behavior changes "while at it", even small ones; open a separate issue for them.
 - **Nothing depends on ChatGPT's wording.** Decide behavior from structure, ids and machine fields, never from visible English text. ChatGPT is used in many languages; if text is unavoidable, include a non-English case in the test.
 - **Interface changes are checked in the real app.** Besides `npm run verify:ui`, run the change in a real build and show it in the screenshots or a short clip.
+- **The maintainer decides visible changes.** A change to what a person sees is reviewed and merged by the maintainer once the checks are green, with no fixed waiting period for another reviewer. Anyone may still comment on the PR before it merges.
 - **Automatic reviews come first.** CodeRabbit reviews every pull request that is not a draft (Dependabot's excepted), and every push to it, within a few minutes. It only comments; it never pushes to your branch. Its settings are in [`.coderabbit.yaml`](.coderabbit.yaml). Fix what it finds, or answer in its thread why not (you can reply to it there, and `@coderabbitai review` asks for a fresh review). Its comments don't block a merge on their own, but a maintainer reads them before merging.
 - **Answer review comments or fix red checks when you can.** After 3 quiet days a bot leaves one friendly reminder, and 3 days later it closes the PR. If only a small fix is missing, a maintainer may finish it instead. Any push or reply, even "I need more time", resets the clock, and a closed PR can be reopened at any time.
 

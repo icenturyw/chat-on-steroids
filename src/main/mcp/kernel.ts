@@ -33,6 +33,7 @@ import {
   inboundPublication,
   inboundRequestId,
   inboundProviderRequest,
+  inboundProviderSessionKey,
   openAiConversationKey
 } from './inbound.js';
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
@@ -50,7 +51,7 @@ import {
   resolvePath,
   type Resolved
 } from '../sandbox.js';
-import { currentWorkspace, forgetMissingWorkspace, learnWorkspace, setCurrentWorkspace } from '../workspace.js';
+import { currentWorkspace, forgetMissingWorkspace, learnedEntriesFor, learnWorkspace, setCurrentWorkspace } from '../workspace.js';
 import { lookupWorkerWorkspace, validateWorkerWorkspaceLease } from '../worktrees/index.js';
 import { getSessionProject, sessionSecretsShieldOff } from '../projects.js';
 import { shieldToolResult } from '../secrets-shield.js';
@@ -461,10 +462,12 @@ function noteOutcomeSafely(outcome: ToolOutcome): void {
 function callerConversation(
   tool: string,
   startedAt: number,
-  requestId: string | null,
+  caller: CallContext['caller'],
   transportConversation: string | null
 ): string | null {
-  return freshCallOrigin(tool, startedAt, requestId) ?? openAiSessionCorrelation(transportConversation)?.conversationId ?? transportConversation;
+  return freshCallOrigin(tool, startedAt, caller.requestId)
+    ?? openAiSessionCorrelation(caller.transportKey)?.conversationId
+    ?? transportConversation;
 }
 
 function conflictingSessionOwner(requestId: string | null, transportKey: string | null): boolean {
@@ -623,9 +626,10 @@ function withUnattributedNotice(
   result: ToolResult,
   requestId: string | null,
   allowUnattributed: boolean,
-  provisional = false
+  provisional = false,
+  providerSessionKey?: string | null
 ): ToolResult {
-  if (conversationId) return result;
+  if (conversationId || providerSessionKey) return result;
   const requestOwnershipNotice =
     'This request id owns its workspace, update_plan, terminals and agents/subagents. Use the process and run ids returned to this request; later exact proof attaches that state to its chat. ';
   if (provisional) return { ...result, content: [...result.content, { type: 'text', text:
@@ -745,13 +749,15 @@ export async function dispatch(
     attributionSnapshot: parent?.attributionSnapshot,
     publication: parent?.publication ?? inboundPublication() ?? { completedAt: null, failed: false },
     startedAt: Date.now(),
+    tool: name,
     activity: summarizeRunningCall(name, args, emptyEvidence()),
     transportKey,
     agent: null,
     allowUnattributed: getConfig().multiAgent.allowUnattributedCalls,
     caller: parent
       ? { ...parent.caller }
-      : { transportKey, requestId, conversationId: null, sessionId: null, setupProfileId },
+      : { transportKey, requestId, conversationId: null, sessionId: null, setupProfileId,
+        providerSessionKey: inboundProviderSessionKey() },
     outcome: null,
     evidence: emptyEvidence()
   };
@@ -825,7 +831,7 @@ async function dispatchTracked(
   // request id, identity-sensitive handlers (workspace/session/agents) see it before they
   // touch state. If the page is one tick late this stays null; only handlers that actually
   // require identity wait for their own exact mate. Ordinary absolute reads/execs never wait.
-  if (!nested) setCallerConversation(context, callerConversation(name, startedAt, requestId, transportConversation));
+  if (!nested) setCallerConversation(context, callerConversation(name, startedAt, context.caller, transportConversation));
   const sessionIdentityRefusal = async (): Promise<string | null> => {
     if (conflictingSessionOwner(requestId, context.transportKey)) return 'Conflicting request and OpenAI session ownership; no local tool was run.';
     if (sessionOwner && await conversationAttachment(sessionOwner.conversationId, sessionOwner.sessionId) === 'unknown') {
@@ -844,7 +850,7 @@ async function dispatchTracked(
   await reconcileAgentRequestOwners().catch(error => {
     logWarn(`Worker ownership recovery deferred: ${error instanceof Error ? error.message : String(error)}`);
   });
-  if (!context.caller.conversationId) setCallerConversation(context, callerConversation(name, startedAt, requestId, transportConversation));
+  if (!context.caller.conversationId) setCallerConversation(context, callerConversation(name, startedAt, context.caller, transportConversation));
   // Only calls that need an *existing* per-chat workspace before the handler runs are
   // identity-sensitive here. An absolute read or an exec with an explicit absolute workdir is
   // self-contained and must stay fast; if its exact page mate is late, workspace.ts simply
@@ -1202,7 +1208,7 @@ async function dispatchTracked(
   // already established its own inside the call and adopted it, and re-reading here would
   // only be able to disagree with the stronger answer it waited for.
   if (!context.caller.conversationId) {
-    const resolved = callerConversation(name, startedAt, requestId, transportConversation);
+    const resolved = callerConversation(name, startedAt, context.caller, transportConversation);
     if (resolved) setCallerConversation(context, resolved);
   }
   await reconcileAgentRequestOwners().catch(error => {
@@ -1284,7 +1290,8 @@ async function dispatchTracked(
     deliveryFenced ? baseResult : withInbox(context.caller, context.agent, baseResult, isFinish),
     context.caller.requestId,
     context.allowUnattributed === true,
-    recordingContextCurrent(context.recordingContext)
+    recordingContextCurrent(context.recordingContext),
+    context.caller.providerSessionKey
   );
   if (!nested && recoveredWorkerRole && !deliveryFenced) delivered = {
     ...delivered,
@@ -1489,6 +1496,8 @@ async function liveWorkspace(): Promise<{ workspace: { virtual: string; real: st
   // relative path and every command without a workdir fail with "Not found" for that folder.
   // A folder on a server (#1469) is checked there. Only a folder that is gone is forgotten: a
   // connection that failed keeps it, and the call that needs it says why it cannot reach it.
+  // What held the folder before the check: a call that learns it again meanwhile keeps its entry.
+  const seen = learnedEntriesFor(learned.real);
   const name = learned.virtual.split('/').find(part => part.length > 0)?.toLowerCase();
   const server = getConfig().roots.find(root => root.remote !== undefined && root.name.toLowerCase() === name);
   const exists = server
@@ -1496,7 +1505,7 @@ async function liveWorkspace(): Promise<{ workspace: { virtual: string; real: st
       (error: { code?: string }) => error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR')
     : await fs.stat(learned.real).then((stat) => stat.isDirectory(), () => false);
   if (exists) return { workspace: learned, missing: null };
-  forgetMissingWorkspace(learned.real);
+  forgetMissingWorkspace(learned.real, seen);
   return { workspace: null, missing: learned.virtual };
 }
 
@@ -1715,8 +1724,11 @@ export function createRegistrar(server: McpServer | null, ctx: ToolContext, surf
         inputSchema: toolSchema(config.inputSchema),
         ...(config.outputSchema ? { outputSchema: toolSchema(config.outputSchema) } : {})
       }, ((args: never, mcpCtx?: McpCallContext) => {
-        const transportConversation = transportConversationOf(mcpCtx);
-        const transportKey = transportConversation ?? mcpCtx?.sessionId ?? null;
+        const sessionAlias = transportConversationOf(mcpCtx);
+        const transportKey = sessionAlias ?? mcpCtx?.sessionId ?? null;
+        // A scoped provider principal can own a family without proving a native chat.
+        // Keep the legacy alias available for correlation, but do not use it as that chat.
+        const transportConversation = inboundProviderSessionKey() ? null : sessionAlias;
         return dispatch(
           name,
           args,

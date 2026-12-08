@@ -1,4 +1,11 @@
 {
+  "Use Core in Gemini": "Использовать Core в Gemini",
+  "Gemini needs a public HTTPS address. Use a named Cloudflare tunnel or forward the full Core path through your own HTTPS tunnel with server-sent events (SSE) support. Gemini cannot reach the OpenAI tunnel or localhost.": "Gemini нужен публичный HTTPS-адрес. Используйте именованный туннель Cloudflare или перенаправьте полный путь Core через свой HTTPS-туннель с поддержкой серверных событий (SSE). Gemini не может подключиться к туннелю OpenAI или к localhost.",
+  "In Gemini Connected Apps, add a custom app and paste the public Core MCP server URL. Follow the prompts to finish.": "В разделе подключённых приложений Gemini добавьте своё приложение, вставьте публичный URL MCP-сервера Core и следуйте инструкциям.",
+  "In a chat, type @, select your app, and ask it to list the files in an approved folder.": "В чате введите @, выберите своё приложение и попросите его показать список файлов в разрешённой папке.",
+  "Workspace permissions apply. Gemini calls have no ChatGPT chat identity and are blocked when “Trust only selected chats” is on.": "Действуют разрешения рабочей области. У вызовов Gemini нет идентификатора чата ChatGPT, и они блокируются, если разрешены только выбранные чаты.",
+  "Open Gemini Connected Apps": "Открыть подключённые приложения Gemini",
+  "Google account requirements": "Требования к аккаунту Google",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "О Chat On Steroids (dev)",
   "DEV": "DEV",

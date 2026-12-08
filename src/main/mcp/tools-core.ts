@@ -6,7 +6,7 @@ import { exportImage, ImageExportError } from '../image-export.js';
 import { awaitRequestCorrelation } from '../session/correlation.js';
 import { announceSessionFinish, sessionFinishDeadline } from '../session/finish.js';
 import { getConfig } from '../config.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { checkAutomaticSend } from '../send-check.js';
 import { liveConnectorName } from './surfaces.js';
 /**
@@ -224,6 +224,14 @@ const unifiedExecOutputSchema = z
   })
   .strict();
 
+const geminiSessionToken = z.string().regex(/^cos-term-[0-9a-f]{64}$/)
+  .describe('The session_token returned by the exec_command that created this process.');
+const geminiExecOutputSchema = unifiedExecOutputSchema.extend({ session_token: geminiSessionToken.optional() });
+
+function geminiTerminalOwner(token: string): string {
+  return 'gemini-terminal:' + createHash('sha256').update(token).digest('hex');
+}
+
 /** Whether the one-time note about a discovered toolchain has already been logged. */
 let toolchainLogged = false;
 
@@ -265,8 +273,9 @@ function execPrincipal(): string | null {
  */
 const SERVER_SHELL = { shellType: 'sh', shellPath: 'sh' } as const;
 
-export function registerCoreTools(reg: SurfaceRegistrar): void {
+export function registerCoreTools(reg: SurfaceRegistrar, client: 'chatgpt' | 'gemini' = 'chatgpt'): void {
   const { ctx, caps, exposedCaps } = reg;
+  const gemini = client === 'gemini';
   // Named from the live roots, never from a `/project` that may not exist: a worked example the
   // model cannot act on costs a refused call and a retry. What followed the root had the same
   // problem and cost more of them. `/<root>/src/main.ts` is a project's shape, so it read as a
@@ -462,7 +471,8 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
           .object({
             path: z.string().describe(VIEW_IMAGE_PATH_DESCRIPTION)
           })
-          .strict()
+          .strict(),
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
       })),
       async ({ path }) =>
         guard('view_image', async () => {
@@ -764,7 +774,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               'WORKSPACE_REQUIRED: this request has no workspace yet. Use an absolute approved path in this patch or another file tool first so the project can be learned.'
             );
           }
-          const fallback = firstTaskRoot(ctx.roots);
+          const fallback = firstTaskRoot(ctx.roots, hasRelativePath && gemini);
           const baseVirtual = workspace?.virtual ?? (fallback ? `/${fallback.name}` : null);
           if (baseVirtual === null) {
             return fail('No folder is approved, so there is nowhere to apply the patch.');
@@ -781,7 +791,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
   if (exposedCaps.command) {
     reg.register(
       'exec_command',
-      toolDeclaration('exec_command', () => ({
+      toolDeclaration(gemini ? 'gemini.exec_command' : 'exec_command', () => ({
         description: EXEC_COMMAND_DESCRIPTION,
         inputSchema: z
           .object({
@@ -805,7 +815,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               });
             }
           }),
-        outputSchema: unifiedExecOutputSchema
+        outputSchema: gemini ? geminiExecOutputSchema : unifiedExecOutputSchema
       })),
       async (input) =>
         reg.guarded('command', 'exec_command', async () => {
@@ -961,7 +971,10 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               }
             }
 
-            const owner = execPrincipal();
+            // Gemini supplies no proven conversation principal. Each command gets its own
+            // bearer for the existing owner ledger, scoped to this process incarnation.
+            const token = gemini ? 'cos-term-' + randomBytes(32).toString('hex') : null;
+            const owner = token ? geminiTerminalOwner(token) : execPrincipal();
             const unread = backgroundExecObligations(owner).exitedUnread;
             if (unread.length >= MAX_UNREAD_EXEC_RESULTS_PER_CONVERSATION) {
               const sessionIds = unread.map((session) => session.processId).join(', ');
@@ -1020,7 +1033,8 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             });
             // Which exact session or temporary request principal may later write to this
             // process id. Request custody upgrades lazily when exact correlation arrives.
-            noteExecOwner(output.processId ?? output.completedSessionId ?? null, owner);
+            const retainedId = output.processId ?? output.completedSessionId ?? null;
+            noteExecOwner(retainedId, owner);
             const responseText = execCommandResponseText(output);
             // A search that found nothing exits 1 and has not failed. Recording it as an
             // error made a session's error count meaningless; see exec-hints.ts for why this
@@ -1099,10 +1113,14 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             // only follow the text never reached it (a live retry asked to quote the repeated-
             // command note quoted nothing, 2026-10-10). They travel in `supplemental_context`,
             // the schema's field for app context that is not process output.
+            const content = [{ type: 'text' as const, text: withExecNotes(responseText, notes) }];
+            // Google's web client reads TextContent. Keep the handle separate from stdout.
+            if (token && retainedId !== null) content.push({ type: 'text', text: JSON.stringify({ session_id: retainedId, session_token: token }) });
             return {
-              content: [{ type: 'text' as const, text: withExecNotes(responseText, notes) }],
+              content,
               structuredContent: {
                 ...execCommandStructuredOutput(output),
+                ...(token && retainedId !== null ? { session_token: token } : {}),
                 ...(notes.length > 0 ? { supplemental_context: execNotesText(notes) } : {})
               }
             };
@@ -1115,11 +1133,12 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
 
     reg.register(
       'write_stdin',
-      toolDeclaration('write_stdin', () => ({
-        description: WRITE_STDIN_DESCRIPTION,
+      toolDeclaration(gemini ? 'gemini.write_stdin' : 'write_stdin', () => ({
+        description: gemini ? WRITE_STDIN_DESCRIPTION + ' Supply the session_token from the same exec_command response.' : WRITE_STDIN_DESCRIPTION,
         inputSchema: z
           .object({
             session_id: int32Number.describe(WRITE_STDIN_SESSION_ID_DESCRIPTION),
+            ...(gemini ? { session_token: geminiSessionToken } : {}),
             chars: z.string().optional().describe(WRITE_STDIN_CHARS_DESCRIPTION),
             yield_time_ms: unsignedIntegerNumber.optional().describe(WRITE_STDIN_YIELD_TIME_DESCRIPTION),
             max_output_tokens: unsignedIntegerNumber.optional().describe(MAX_OUTPUT_TOKENS_DESCRIPTION)
@@ -1133,8 +1152,12 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
           // A request-scoped caller can continue a process it opened before proof. Another
           // request must wait for exact correlation; a numeric process id is not custody.
           let asking = execPrincipal();
+          if (gemini) {
+            if (typeof input.session_token !== 'string') return fail('Missing Gemini terminal session_token.');
+            asking = geminiTerminalOwner(input.session_token);
+          }
           let denied = execOwnershipFailure(input.session_id, asking);
-          if (denied === 'unidentified') {
+          if (!gemini && denied === 'unidentified') {
             const caller = currentCaller();
             if (caller.requestId) {
               // A later turn in the same chat can reach Core before the page reports this
@@ -1150,7 +1173,14 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               denied = execOwnershipFailure(input.session_id, asking);
             }
           }
+          // Workspace validation can yield while the process id is recycled. Join the
+          // current allocation and its owner immediately before the manager claims it.
+          if (!denied) {
+            await validatedWorkspace();
+            denied = execOwnershipFailure(input.session_id, asking);
+          }
           if (denied) {
+            if (gemini) return fail('EXEC_SESSION_OWNER_MISMATCH: This session_id and session_token do not identify a retained Gemini command.');
             const reason = {
               unavailable: 'EXEC_SESSION_UNAVAILABLE: This process id is not available to this call in the running app. Check the original exec_command response and earlier results for its exit/output before deciding what remains; do not rerun the command solely because its id is unavailable.',
               anonymous: 'EXEC_SESSION_ANONYMOUS: This process was launched without proven chat identity. An identified chat cannot adopt it. Check the original command and its saved output; retrying from this identified chat cannot change its ownership.',
@@ -1160,10 +1190,6 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             const message = `write_stdin failed for session ${input.session_id}: ${reason} No input was sent and no output was read. This refusal concerns this process id, not Read-only mode or permission to edit files or launch other authorized work.`;
             return denied === 'unidentified' ? failIdentity(message) : fail(message);
           }
-          // A worker can keep an interactive shell running after its Git worktree has been
-          // replaced. Verify the exact current allocation before forwarding even empty polls:
-          // stdin may execute writes in the shell's now user-owned directory.
-          await validatedWorkspace();
           // Both sides of the wait. An empty poll blocks for seconds by design, and a caller
           // sitting in one is attending its session rather than neglecting it.
           noteExecAttended(input.session_id);

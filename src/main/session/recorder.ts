@@ -1405,6 +1405,7 @@ export interface ToolContentPart {
 }
 
 export interface ToolCallInput {
+  reportedMcpClient?: ToolCallRecord['reportedMcpClient'];
   /** Provenance captured at admission, retained if native proof changes during execution. */
   providerSessionAnchor?: string;
   /** Captured before the handler. Presentation only; never binds caller or agent identity. */
@@ -1777,6 +1778,7 @@ async function fileToolCall(input: ToolCallInput, target: Target): Promise<ToolC
     }
 
     const call: ToolCallRecord = {
+      ...(input.reportedMcpClient ? { reportedMcpClient: input.reportedMcpClient } : {}),
       ...(input.nested === true ? { nested: true } : {}),
       ...((target.attribution === 'request_id' || target.attribution === 'generation') && target.conversationId && evidence.processCompletion && evidence.processSessionId && input.tool === 'exec_command'
         ? { process: { sessionId: evidence.processSessionId } } : {}),

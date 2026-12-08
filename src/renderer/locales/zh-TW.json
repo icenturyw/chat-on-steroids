@@ -1,4 +1,11 @@
 {
+  "Use Core in Gemini": "在 Gemini 中使用 Core",
+  "Gemini needs a public HTTPS address. Use a named Cloudflare tunnel or forward the full Core path through your own HTTPS tunnel with server-sent events (SSE) support. Gemini cannot reach the OpenAI tunnel or localhost.": "Gemini 需要公開的 HTTPS 網址。可使用 Cloudflare 具名通道，或透過支援伺服器傳送事件（SSE）的自有 HTTPS 通道轉送完整的 Core 路徑。Gemini 無法存取 OpenAI 專用通道或 localhost。",
+  "In Gemini Connected Apps, add a custom app and paste the public Core MCP server URL. Follow the prompts to finish.": "在 Gemini 的 Connected Apps（已連結的應用程式）中新增自訂應用程式，貼上 Core 的公開 MCP 伺服器網址，再依提示完成設定。",
+  "In a chat, type @, select your app, and ask it to list the files in an approved folder.": "在對話中輸入 @，選取你的應用程式，請它列出已核准資料夾中的檔案。",
+  "Workspace permissions apply. Gemini calls have no ChatGPT chat identity and are blocked when “Trust only selected chats” is on.": "工作區權限同樣適用。Gemini 的呼叫沒有 ChatGPT 聊天身分，啟用「僅信任選取的聊天」會封鎖這些呼叫。",
+  "Open Gemini Connected Apps": "開啟 Gemini 的已連結應用程式",
+  "Google account requirements": "Google 帳戶需求",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "關於 Chat On Steroids (dev)",
   "DEV": "DEV",

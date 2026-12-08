@@ -104,7 +104,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     if (command?.args.pageId && !/^[a-f\d-]{36}$/i.test(command.args.pageId)) error('BROWSER_PAGE_ID_INVALID: copy the top-level pageId from the observation, not a frameId or element ref. No input was dispatched.');
     if (command?.args.pageId && state.pageId !== command.args.pageId) error('BROWSER_PAGE_STALE: navigation invalidated the observation. Snapshot again.');
   }
-  async function send(state, method, params = {}, sessionId, command) {
+  async function send(state, method, params = {}, sessionId, command, readbackMs) {
     alive(state,command);
     if (method === 'Input.dispatchMouseEvent' && params.__sessionId) {
       const {__sessionId,...inputParams} = params;sessionId = __sessionId;params = inputParams;
@@ -114,6 +114,9 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
       return await Promise.race([
         chrome.debugger.sendCommand({ tabId: state.tabId, ...(sessionId ? { sessionId } : {}) }, method, params).then(value => {alive(state);return value;}),
         new Promise((_,reject) => { timer = setTimeout(() => {
+          // A best-effort read following input must not terminate page scripts or
+          // discard the attachment when a dialog suspends the renderer.
+          if (readbackMs) { reject(new Error('BROWSER_READBACK_TIMEOUT')); return; }
           // Retire admission before releasing a stuck debugger. A late result cannot
           // lend its target to another command; accepted effects are not replayed.
           if (tabs.get(state.tabId) === state) {
@@ -127,10 +130,11 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
           reject(new Error(`BROWSER_CDP_TIMEOUT: ${method} did not acknowledge within its deadline. This attachment was retired; the tab was not closed. List tabs, explicitly attach the same existing tab, then inspect before repeating any input.`));
         // Background compositing can legitimately outlast input's 8s bound. A
         // capture gets 20s within the same absolute RPC deadline, never a retry.
-        }, Math.min(method==='Page.captureScreenshot' ? 20000 : 8000,command ? Math.max(1,command.expiresAt-Date.now()) : 8000)); })
+        }, Math.min(readbackMs ?? (method==='Runtime.evaluate' ? 55000 : method==='Page.captureScreenshot' ? 20000 : 8000),command ? Math.max(1,command.expiresAt-Date.now()) : 8000)); })
       ]);
     } catch (cause) {
       clearTimeout(timer);
+      if (readbackMs) throw cause;
       // A debugger loss can race its MV3 notification. Confirm Chrome's current target
       // state before retiring custody; an ordinary protocol/JavaScript error is not detach.
       if (tabs.get(state.tabId) === state) {
@@ -287,16 +291,16 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     if (!ctx) error('BROWSER_FRAME_UNAVAILABLE: the frame has no current main-world execution context. Snapshot again after loading.');
     return ctx;
   }
-  async function evaluate(state, expression, ctx, command) {
-    const result = await send(state,'Runtime.evaluate',{ expression, contextId:ctx.id, returnByValue:true, awaitPromise:true, timeout:5000 },ctx.sessionId,command);
+  async function evaluate(state, expression, ctx, command, readbackMs) {
+    const result = await send(state,'Runtime.evaluate',{ expression, contextId:ctx.id, returnByValue:true, awaitPromise:true, timeout:readbackMs ?? 55000 },ctx.sessionId,command,readbackMs);
     if (result.exceptionDetails) error(`BROWSER_JAVASCRIPT_ERROR: ${cut(result.exceptionDetails.exception?.description || result.exceptionDetails.text,1200)}`);
     return result.result?.value;
   }
-  async function page(state, operation, args = {}, command) {
+  async function page(state, operation, args = {}, command, ctx, readbackMs) {
     const pageId = state.pageId;
-    const ctx = await context(state,args.frameId);
+    ctx ??= await context(state,args.frameId);
     if (state.pageId !== pageId) error('BROWSER_PAGE_STALE: snapshot again.');
-    const result = await evaluate(state,`(${browserPage.toString()})(${JSON.stringify(operation)},${JSON.stringify({ ...args,pageId,lease:state.lease })})`,ctx,command);
+    const result = await evaluate(state,`(${browserPage.toString()})(${JSON.stringify(operation)},${JSON.stringify({ ...args,pageId,lease:state.lease })})`,ctx,command,readbackMs);
     if (state.pageId !== pageId) error('BROWSER_PAGE_STALE: page changed while reading.');
     return result;
   }
@@ -453,8 +457,36 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     const vk = named?.[1] || key.toUpperCase().charCodeAt(0);
     return { key:actual,code,windowsVirtualKeyCode:vk,modifiers,...(!(modifiers & 7) && (actual.length === 1 || key === 'Enter') ? { text:key === 'Enter' ? '\r' : actual } : {}) };
   }
+  async function verifyClick(state,command,ctx,before) {
+    const unverified = {status:'unverified'};
+    if (!before || !policy.read || state.dialog) return unverified;
+    try {
+      if (before.destination) {
+        // A link may legitimately retire its old document. Only compare the exact
+        // leased tab's committed URL to the pre-click destination. Never return URLs.
+        const tab = await getTab(state.tabId);
+        if (tabs.get(state.tabId) === state && command.epoch === epoch && Date.now() < command.expiresAt &&
+            policy.read && !state.dialog && !tab.pendingUrl && tab.url === before.destination &&
+            !protectedTab(state.tabId,tab.url,command.conversationId)) return {status:'observed',navigation:'link_destination'};
+      }
+      const fields = Object.keys(before.fields);
+      if (!fields.length || state.pageId !== command.args.pageId || state.dialog) return unverified;
+      const after = await page(state,'clickState',{ref:command.args.ref},command,ctx,400);
+      alive(state,command);
+      if (!after || !policy.read || state.dialog) return unverified;
+      const changes = {};
+      for (const field of fields) {
+        if (Object.hasOwn(after,field) && before.fields[field] !== after[field]) {
+          changes[field] = {before:before.fields[field],after:after[field]};
+        }
+      }
+      if (Object.keys(changes).length) return {status:'observed',changes};
+    } catch { /* Input was already dispatched. Inspect the page before any retry. */ }
+    return unverified;
+  }
   async function action(state,args,command) {
     const a = args.action;
+    let clickContext, beforeClick;
     if (a === 'dialog') {
       if (typeof args.accept !== 'boolean' || !state.dialog) error('BROWSER_DIALOG_REQUIRED: inspect pending dialog and specify accept.');
       await input(state,'Page.handleJavaScriptDialog',{ accept:args.accept,promptText:args.text || '' },command);
@@ -490,6 +522,13 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
         await input(state,'Input.dispatchMouseEvent',{type:'mouseMoved',...from},command);
         if (a === 'click') {
           const button = args.button || 'left';
+          if (policy.read && !args.suppressClickReadback && args.ref && button === 'left' && (args.clickCount || 1) === 1) {
+            clickContext = state.contexts.get(state.refFrames.get(args.ref) + ':isolated');
+            if (clickContext) {
+              try { beforeClick = await page(state,'beforeClick',{ref:args.ref},command,clickContext,400); }
+              catch (cause) { if (cause.message !== 'BROWSER_READBACK_TIMEOUT') throw cause; }
+            }
+          }
           for (let count = 1; count <= (args.clickCount || 1); count++) {
             await input(state,'Input.dispatchMouseEvent',{type:'mousePressed',...from,button,clickCount:count},command);
             await send(state,'Input.dispatchMouseEvent',{type:'mouseReleased',...from,button,clickCount:count});
@@ -508,7 +547,9 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
       }
     }
     state.screenshot = null;
-    return { tabId:handle(state.tabId),pageId:state.pageId,accepted:true,message:'Input dispatched; observe the page to verify the effect.' };
+    const verification = a === 'click' ? await verifyClick(state,command,clickContext,beforeClick) : undefined;
+    return { tabId:handle(state.tabId),pageId:state.pageId,accepted:true,...(verification && {verification}),
+      message:verification?.status === 'observed' ? 'Input dispatched. The receipt describes the observed change.' : 'Input dispatched; observe the page to verify the effect.' };
   }
   function sameViewport(before,after) {
     const a = before.cssVisualViewport, b = after.cssVisualViewport;

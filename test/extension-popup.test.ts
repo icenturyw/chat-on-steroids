@@ -222,6 +222,50 @@ it('marks the recording, chat, request and app rows as not applicable on a Dot p
   expect(start.why).toContain('Waiting for the first message');
 });
 
+it('shows the Gemini connector and keeps bridge diagnostics available when the app is offline', async () => {
+  const document = openPopup();
+  const win = popup!.window as any;
+  let finishProbe!: (status: unknown) => void;
+  const probe = new Promise(resolve => { finishProbe = resolve; });
+  win.chrome.runtime.sendMessage = async ({ type }: { type: string }) =>
+    type === 'status' ? probe : { site: 'gemini', isChat: false, tab: 7 };
+  const pending = win.refresh();
+  await expect.poll(() => document.getElementById('geminiTools')!.hidden).toBe(false);
+  expect(document.getElementById('geminiTools')!.textContent).toContain('Chat On Steroids Core');
+  expect(document.getElementById('chatgptTools')!.hidden).toBe(true);
+  const more = document.getElementById('more') as HTMLDetailsElement;
+  expect(more.open).toBe(false);
+  expect(more.contains(document.getElementById('pill'))).toBe(true);
+  more.open = true;
+  finishProbe({ connected: false, paired: false });
+  await pending;
+  expect(document.getElementById('state')!.textContent).toBe('App not reachable');
+  expect(document.getElementById('retryBtn')!.hidden).toBe(false);
+  expect([...document.querySelectorAll('#grid dt')].map(el => el.textContent)).toEqual(['app', 'extension']);
+});
+
+it('keeps the current tab view when an older ChatGPT or Gemini popup request arrives late', async () => {
+  const document = openPopup();
+  const win = popup!.window as any;
+  const gemini = { site: 'gemini', isChat: false, tab: 7 };
+  const chatgpt = { isChat: true, tab: 7, url: 'https://chatgpt.com/', page: null };
+  let nextTab: unknown;
+  win.chrome.runtime.sendMessage = async ({ type }: { type: string }) => type === 'tabStatus' ? nextTab :
+    { connected: true, paired: true, compatible: true, port: 8765 };
+  for (const [old, current] of [[chatgpt, gemini], [gemini, chatgpt]]) {
+    let finish!: (tab: unknown) => void;
+    nextTab = new Promise(resolve => { finish = resolve; });
+    const earlier = win.refresh();
+    nextTab = current;
+    await win.refresh();
+    finish(old);
+    await earlier;
+    expect(document.getElementById('geminiTools')!.hidden).toBe(current !== gemini);
+    expect(document.getElementById('chatgptTools')!.hidden).toBe(current === gemini);
+    expect(document.getElementById('connection')!.parentElement!.id).toBe(current === gemini ? 'connectionDetails' : 'connectionHome');
+  }
+});
+
 // 2026-11-01: a pairing call that fails left Try again / Connect disabled until the popup was reopened.
 it('enables Try again again when the pairing call fails', async () => {
   const document = openPopup();

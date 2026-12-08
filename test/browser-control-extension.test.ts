@@ -24,6 +24,40 @@ async function fixture(owner = 'A', protectedPage = true) {
 }
 afterEach(()=>vi.useRealTimers());
 
+describe('click readback',()=>{
+  it('retains dispatch acceptance and the attachment when the renderer fails to answer the readback',async()=>{
+    const {chrome,control,command}=await fixture('A',false);
+    let releases=0;
+    const cdp=vi.fn(async(_target:unknown,method:string,params:{expression?:string;type?:string})=>{
+      if(method==='Page.getFrameTree') return {frameTree:{frame:{id:'frame',url:'https://fixture.invalid/'}}};
+      if(method==='Page.createIsolatedWorld') return {executionContextId:42};
+      if(method==='Input.dispatchMouseEvent' && params.type==='mouseReleased') releases++;
+      if(method==='Runtime.evaluate'){
+        const call=/\)\("([^"]+)",(\{.*\})\)$/.exec(params.expression!);
+        if(call){
+          const {pageId}=JSON.parse(call[2]!);
+          if(call[1]==='snapshot') return {result:{value:{text:'toggle',refs:[pageId+':frame:e1']}}};
+          if(call[1]==='point') return {result:{value:{x:5,y:8}}};
+          if(call[1]==='beforeClick') return {result:{value:{fields:{pressed:'false'}}}};
+          if(call[1]==='clickState') return new Promise<never>(()=>{});
+        }
+      }
+      return {};
+    });
+    chrome.debugger.sendCommand=cdp as typeof chrome.debugger.sendCommand;
+    const snapshot=()=>control.execute({...command('list'),tool:'browser_snapshot',args:{tabId:17}});
+    const {value:{pageId}}=await snapshot();
+    const {value}=await control.execute({...command('list'),tool:'browser_action',args:{
+      tabId:17,pageId,action:'click',ref:pageId+':frame:e1'
+    }});
+    expect(value).toMatchObject({accepted:true,verification:{status:'unverified'}});
+    expect(releases).toBe(1);
+    expect(chrome.debugger.detach).not.toHaveBeenCalled();
+    expect(cdp.mock.calls.some(([,method])=>method==='Runtime.terminateExecution')).toBe(false);
+    expect((await snapshot()).value.pageId).toBe(pageId);
+  });
+});
+
 describe('viewport screenshot coordinate custody',()=>{
   it('captures the visible CSS rectangle at the current zoom and measures the actual JPEG axes',async()=>{
     const {chrome,control,command}=await fixture('A',false);
@@ -44,7 +78,8 @@ describe('viewport screenshot coordinate custody',()=>{
         clip:{x:370*1.25,y:1075*1.25,width:62.5,height:31.25,scale:1},captureBeyondViewport:false
       }));
       const args={tabId:17,pageId:value.pageId,screenshotId:value.screenshotId,action,x:50.5,y:25.5,toX:0,toY:0};
-      await control.execute({...command('list'),tool:'browser_action',args});
+      const receipt=await control.execute({...command('list'),tool:'browser_action',args});
+      if(action==='click') expect(receipt.value).toMatchObject({accepted:true,verification:{status:'unverified'}});
       expect(cdp).toHaveBeenCalledWith({tabId:17},'Input.dispatchMouseEvent',expect.objectContaining({
         type:action==='scroll'?'mouseWheel':'mouseMoved',x:375,y:287.5
       }));

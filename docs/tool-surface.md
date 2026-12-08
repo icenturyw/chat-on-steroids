@@ -7,7 +7,7 @@ authoritative; `src/main/mcp/surfaces.ts`, `src/main/mcp/tools-core.ts`,
 ## Connectors
 
 Chat On Steroids publishes three connectors. They are separate discovery and permission boundaries
-and use separate secret tokenized local paths. Each one also offers `exec`, a JavaScript runtime that
+and use separate secret tokenized local paths. For ChatGPT each also offers `exec`, a JavaScript runtime that
 composes that connector's own tools.
 
 | Connector | Purpose | Possible tools |
@@ -17,6 +17,16 @@ composes that connector's own tools.
 | **Chat On Steroids Plugins** | External MCP tools the user enabled in Settings | Each enabled tool under its own schema, plus `exec` |
 
 Core is the main connector everywhere; Desktop and Plugins are optional.
+
+Gemini web can connect to the public HTTPS Core URL as a personal custom app. Its Core tool
+list includes the available file and terminal operations from `read`, `view_image`, `find`,
+`apply_patch`, `exec_command` and `write_stdin`. The same handlers enforce live permissions,
+approved working directories and the command policy. Use full paths in patches and an
+explicit workdir for commands when several folders are approved. A retained Gemini command
+returns a `session_token` with the process id. Pass both to `write_stdin` to continue that
+command or read its retained output. Requests reporting the Google client
+appear as **Google MCP** in Activity and in **Unattributed activity**. The strict chat
+allowlist requires an exact trusted chat and will refuse these calls. [Gemini setup](../README.md#use-local-tools-from-gemini-web)
 
 On a fresh current config, Core permissions are enabled, along with
 session recording and multi-agent mode; read-only mode is off. Windows also enables Desktop permissions; macOS starts them off and the user switches them on. Linux masks
@@ -184,6 +194,12 @@ attaching, including protected ChatGPT tabs. An attached tab also accepts `brows
 dialogs), `browser_evaluate`, `browser_console` and `browser_network`. Input works in the
 background without moving the OS cursor or bringing the browser to the front.
 
+With several paired browsers, `browser_tabs` with `action: "list"` returns matching tabs
+from each browser. `filter`, `limit` and `offset` apply to each browser's list.
+The `browsers` entries report each browser's `nextOffset` or discovery error. Pass an entry's
+`id` as `browserId` to continue its list or to create a tab in that browser. If the companion
+is unavailable, reconnect it before resuming background work.
+
 ### `browser_network` stream capture
 
 For Chromium network inspection, `browser_network` accepts `requestId` with `stream:true`
@@ -227,6 +243,8 @@ Linux does not advertise or execute these schemas. Windows publishes one tool pe
 macOS publishes `observe` and `computer`, described below.
 
 Browser screenshots accept a viewport CSS rectangle in `clip: {x,y,width,height}`. The response includes the applied rectangle and the horizontal and vertical pixel scales, `scale` and `scaleY`. Send input in returned image pixels with its screenshot ID. Capture again after scrolling or changing the viewport.
+
+A single left `browser_action` click on a DOM ref can return `verification.status: "observed"` with before/after values in `changes` for checked, pressed, expanded or selected state. A top-level link can report `navigation: "link_destination"` when its intended URL is observed in the same tab. With `unverified` or missing verification (older companions), inspect the expected result before another click. For uploads or submissions, check the filename, preview or platform receipt.
 
 On Windows, call `get_window_state({window, include_text:true, include_screenshot:false})`
 and copy the intended control's `element_token` from the tree. Pass it to

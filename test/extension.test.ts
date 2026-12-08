@@ -906,6 +906,41 @@ function loadWorker(options: {
   };
 }
 
+it('reports only the committed Gemini site to the popup after a ChatGPT tab navigates', async () => {
+  const tab = 17;
+  const conversationId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const chatUrl = `https://chatgpt.com/c/${conversationId}`;
+  const geminiUrl = 'https://gemini.google.com/app';
+  let active: { id: number; url: string; pendingUrl?: string } = { id: tab, url: chatUrl };
+  const worker = loadWorker({
+    local: new FakeStorageArea(),
+    session: new FakeStorageArea({
+      tabConversations: { [tab]: conversationId }, tabDocuments: { [tab]: 'old-chat-document' }, tabEpochs: { [tab]: 2 }
+    })
+  });
+  worker.tabsQuery.mockImplementation(async (query: { active?: boolean }) => query.active ? [active] : []);
+  const status = () => worker.sendPopup({ type: 'tabStatus' });
+  expect(await status()).toMatchObject({ tab, isChat: true, bound: true, conversationId, documentId: 'old-chat-document' });
+  worker.tabsSendMessage.mockClear();
+
+  for (const url of [geminiUrl, 'https://gemini.google.com/u/1/app/example']) {
+    active = { id: tab, url };
+    expect(await status()).toEqual({ tab, site: 'gemini', isChat: false });
+  }
+  for (const navigation of [
+    { url: 'https://gemini.google.com.example/app' },
+    { url: 'http://gemini.google.com/app' },
+    { url: chatUrl, pendingUrl: geminiUrl },
+    { url: geminiUrl, pendingUrl: chatUrl }
+  ]) {
+    active = { id: tab, ...navigation };
+    const snapshot = await status();
+    expect(snapshot.site).not.toBe('gemini');
+    expect(snapshot).toMatchObject({ tab, isChat: false, bound: false, conversationId: null, documentId: null });
+  }
+  expect(worker.tabsSendMessage).not.toHaveBeenCalled();
+});
+
 describe('popup-only ChatGPT session transfer', () => {
   const id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   const sessionCookie = { name: '__Secure-next-auth.session-token', value: 'synthetic-test-session',

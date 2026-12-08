@@ -118,6 +118,14 @@ This notice states the project's intended use; it does not certify compliance or
 
 <br />
 
+## Use local tools from Gemini web
+
+1. In CoS, approve the project folder and choose the file or command permissions you want to use.
+2. In **Settings → Setup**, connect a named Cloudflare tunnel. In the **ChatGPT** setup step, the **Core** card has the full MCP server URL and a **Use Core in Gemini** guide. Copy the public HTTPS URL. You can also forward the full Core path through your own public HTTPS tunnel with server-sent events (SSE) support. Keep CoS and the tunnel running. The URL contains the access token.
+3. In Gemini's **Settings → Connected Apps → Custom apps**, add the URL. In a Gemini chat, type `@`, select the app and try “List the top-level files in my approved project folder.” With command execution enabled, you can also ask it to run that project's tests. [Gemini Connected Apps](https://gemini.google.com/apps) · [Google's account and region requirements](https://support.google.com/gemini/answer/17209137?hl=en)
+
+CoS shows these calls as **Google MCP** in Activity. The desktop app's strict chat allowlist requires a trusted ChatGPT conversation and will refuse Gemini calls. File and terminal tasks use Gemini's native web chat and require no companion extension. If you change which tools CoS exposes, use **Sync schema** in [Gemini Apps Developer Mode](https://developers.google.com/connected-apps/mcp/dev-mode/usage) to inspect the new list.
+
 ## Get started
 
 1. **Install CoS** and open **Settings → Setup**. It walks you through seven short steps, with pictures of what to click.

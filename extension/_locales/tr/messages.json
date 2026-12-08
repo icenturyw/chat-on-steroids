@@ -905,6 +905,12 @@
   "popup_detail_turn_live": {
     "message": "$1 · canlı"
   },
+  "popup_gemini_tools_title": {
+    "message": "Yerel MCP araçları"
+  },
+  "popup_gemini_tools_hint": {
+    "message": "Gemini sohbetinde @ yazıp kurulum sırasında eklediğiniz bağlayıcıyı seçin (varsayılan adı Chat On Steroids Core). Gemini araçları masaüstü uygulaması üzerinden çağırır."
+  },
   "popup_no": {
     "message": "hayır"
   },

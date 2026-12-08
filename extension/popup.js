@@ -70,7 +70,9 @@ darkScheme?.addEventListener?.('change', () => { if (appearance?.theme === 'syst
 
 let overwriteEnabled = true;
 let showTimes = false;
-let latest = { status: null, tab: null };
+const latest = { status: null, tab: null };
+let refreshNumber = 0;
+const lastReply = { status: 0, tab: 0 };
 let openedOnFailure = false;
 let transferringSignIn = false;
 let transferredSignIn = false;
@@ -330,7 +332,7 @@ function paintHeader(status) {
   const ready = connected && paired && status.compatible === true;
 
   $('pill').className = `pill ${ready ? '' : incompatible ? 'bad' : 'off'}`;
-  $('state').textContent = incompatible
+  $('state').textContent = !status ? t('popup_state_looking_for_app', 'Looking for the app') : incompatible
     ? t('popup_state_version_mismatch', 'Version mismatch')
     : off
       ? t('popup_state_disconnected', 'Disconnected')
@@ -404,6 +406,7 @@ function paintDetails(status, info) {
     status ? t('popup_detail_extension_value', 'v$1 · protocol $2', [status.extensionVersion || '?', status.extensionProtocol ?? '?']) : null,
     status && status.compatible === false
   );
+  if (!info || info.site === 'gemini') return;
   detail(grid, t('popup_detail_chat_id', 'chat id'), (info && info.conversationId) || null);
   detail(grid, t('popup_detail_app_session', 'app session'), (page && page.session) || null, Boolean(page && !page.session));
   detail(
@@ -470,13 +473,35 @@ function paintDetails(status, info) {
 }
 
 async function refresh() {
-  const [status, info] = await Promise.all([
-    chrome.runtime.sendMessage({ type: 'status' }),
-    chrome.runtime.sendMessage({ type: 'tabStatus' }).catch(() => null)
-  ]);
-  latest = { status, tab: info };
+  const round = ++refreshNumber;
+  // The local bridge probe can take longer than a poll when the app is closed. The active
+  // tab still has its own answer, and a late probe must never replace a newer tab snapshot.
+  async function read(key, type) {
+    const reply = await chrome.runtime.sendMessage({ type }).catch(() => null);
+    if (round < lastReply[key]) return;
+    lastReply[key] = round;
+    latest[key] = reply;
+    paint();
+  }
+  await Promise.all([read('status', 'status'), read('tab', 'tabStatus')]);
+}
 
+function paint() {
+  const { status, tab: info } = latest;
+  const gemini = info?.site === 'gemini';
+  $('geminiTools').hidden = !gemini;
+  $('chatgptTools').hidden = typeof info?.isChat !== 'boolean' || gemini || !lastReply.status;
+  const connectionParent = $(gemini ? 'connectionDetails' : 'connectionHome');
+  if ($('connection').parentElement !== connectionParent) connectionParent.prepend($('connection'));
   const ready = paintHeader(status);
+  if (!$('chatgptTools').hidden) paintCapture(info, ready);
+  paintAlert(status, info);
+  paintDetails(status, info);
+  $('signInTransfer').hidden = !status?.signInOffer && !transferredSignIn && !$('signInTransferResult').textContent;
+  $('signInTransferBtn').disabled = transferringSignIn || transferredSignIn || !status?.signInOffer;
+}
+
+function paintCapture(info, ready) {
   const isChat = Boolean(info && info.isChat);
   const page = info && info.page;
 
@@ -534,11 +559,6 @@ async function refresh() {
     openedOnFailure = true;
     $('stream').open = true;
   }
-
-  paintAlert(status, info);
-  paintDetails(status, info);
-  $('signInTransfer').hidden = !status?.signInOffer && !transferredSignIn && !$('signInTransferResult').textContent;
-  $('signInTransferBtn').disabled = transferringSignIn || transferredSignIn || !status?.signInOffer;
 }
 
 // -------------------------------------------------------------------- controls
@@ -613,7 +633,7 @@ for (const id of ['d-chat', 'd-req']) {
 
 $('copyBtn').addEventListener('click', (event) => {
   const cells = [...$('grid').children].map((node) => node.textContent);
-  const lines = [$('why').textContent];
+  const lines = $('chatgptTools').hidden ? [] : [$('why').textContent];
   for (let index = 0; index < cells.length; index += 2) lines.push(`${cells[index]}: ${cells[index + 1]}`);
   void copyInto(event.currentTarget, lines.join('\n'));
 });

@@ -207,6 +207,11 @@ h1 b {
   background: var(--card);
 }
 
+.guide {
+  padding: 12px 14px;
+  line-height: 1.5;
+}
+
 .row {
   display: flex;
   align-items: center;

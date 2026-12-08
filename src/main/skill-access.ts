@@ -100,6 +100,12 @@ export async function resolveLinkedSkillAlias(
 }
 
 /** The library is reachable explicitly; it can never choose where a task starts. */
-export function firstTaskRoot(roots: readonly Root[]): Root | undefined {
-  return roots.find(root => root.name.toLowerCase() !== 'skills' && !isSkillPath(root.path));
+export function firstTaskRoot(roots: readonly Root[], requireUnique = false): Root | undefined {
+  const eligible = (root: Root) => root.name.toLowerCase() !== 'skills' && !isSkillPath(root.path);
+  if (!requireUnique) return roots.find(eligible);
+  const candidates = roots.filter(eligible);
+  if (candidates.length > 1) {
+    throw new SandboxError('WORKSPACE_REQUIRED: several folders are approved. Supply the full approved workdir for a command or absolute file paths in a patch.');
+  }
+  return candidates[0];
 }

@@ -75,20 +75,81 @@ describe('browser RPC custody', () => {
     expect(broker.poll(browser,'Chrome',true).requests).toEqual([]);
   });
 
-  it('lists competing browsers instead of guessing one and rejects old tab handles', async () => {
-    const {broker} = setup(); broker.poll(other,'Edge',true);
-    const list = await broker.execute('browser_tabs',{action:'list'},'A',null,async () => true);
-    expect(list.value).toMatchObject({browsers:expect.arrayContaining([{id:browser,name:'Test Chrome',enabled:true,host:'unknown'},{id:other,name:'Edge',enabled:true,host:'unknown'}])});
-    expect(await broker.execute('browser_action',{tabId:'123'},'A',null,async () => true)).toMatchObject({error:expect.stringContaining('TAB_INVALID')});
+  it('lists matching tabs from both browsers with exact handles and per-browser pagination', async () => {
+    const {broker,epoch,wake} = setup();
+    broker.poll(browser,'Built-in',true,'cos');
+    broker.poll(other,'Edge',true,'browser');
+    const work = broker.execute('browser_tabs',{action:'list',filter:'fixture',offset:2,limit:1},'A',null,async () => true);
+    expect(wake).toHaveBeenCalledOnce();
+    const tabs = [{tabId:`${browser}:12`}, {tabId:`${other}:12`}];
+    for (const [index, id] of [browser, other].entries()) {
+      const [request] = broker.poll(id, index ? 'Edge' : 'Built-in', true, index ? 'browser' : 'cos').requests;
+      expect(await broker.claim(id,request!,epoch)).toMatchObject({args:{action:'list',filter:'fixture',offset:2,limit:1}});
+      broker.result(id,request!,epoch,{value:{browserId:id,tabs:[tabs[index]],total:3+index,nextOffset:index ? 3 : null}});
+    }
+    expect((await work).value).toMatchObject({tabs,browsers:[
+      {id:browser,name:'Built-in',enabled:true,host:'cos',total:3,nextOffset:null},
+      {id:other,name:'Edge',enabled:true,host:'browser',total:4,nextOffset:3}
+    ]});
+    const scoped = broker.execute('browser_tabs',{action:'list',browserId:other,offset:3},'A',null,async () => true);
+    expect(broker.poll(browser,'Chrome',true).requests).toEqual([]);
+    const [request] = broker.poll(other,'Edge',true,'browser').requests;
+    expect((await broker.claim(other,request!,epoch))?.args).toEqual({action:'list',offset:3});
+    const lastPage = {browserId:other,tabs:[{tabId:`${other}:13`}],total:4,nextOffset:null};
+    broker.result(other,request!,epoch,{value:lastPage});
+    expect(await scoped).toEqual({value:{...lastPage,browser:{id:other,name:'Edge',host:'browser'}}});
   });
 
-  // #482: an external organizer needs to know which listed browser is the built-in one. Read-only discovery:
-  // the value is what the browser's own extension build reports, so it says which kind of browser, never who controls it.
-  it('says whether each listed browser is the built-in one or an ordinary browser (#482)', async () => {
-    const {broker} = setup(); broker.poll(browser,'Built-in',true,'cos'); broker.poll(other,'Edge',true,'browser');
-    const list = await broker.execute('browser_tabs',{action:'list'},'A',null,async () => true);
-    expect(list.value).toMatchObject({browsers:expect.arrayContaining([{id:browser,name:'Built-in',enabled:true,host:'cos'},{id:other,name:'Edge',enabled:true,host:'browser'}])});
+  it('preserves healthy listings when one companion misses dispatch', async () => {
+    vi.useFakeTimers();
+    const {broker,epoch} = setup(); broker.poll(other,'Edge',true);
+    const work = broker.execute('browser_tabs',{action:'list'},'A',null,async () => true);
+    const [request] = broker.poll(browser,'Chrome',true).requests;
+    await broker.claim(browser,request!,epoch);
+    broker.result(browser,request!,epoch,{value:{browserId:browser,tabs:[{tabId:`${browser}:12`}],total:1,nextOffset:null}});
+    await vi.advanceTimersByTimeAsync(25000);
+    expect((await work).value).toMatchObject({
+      tabs:[{tabId:`${browser}:12`}],
+      browsers:[{id:browser,total:1},{id:other,error:expect.stringContaining('BROWSER_NOT_DISPATCHED')}]
+    });
   });
+
+  it('withholds a completed list if the bridge restarts during the final policy read', async () => {
+    const {broker,epoch} = setup(); broker.poll(other,'Edge',true);
+    let startCheck!: () => void;
+    let allowPublication!: (allowed: boolean) => void;
+    const checking = new Promise<void>(resolve => { startCheck = resolve; });
+    const policy = new Promise<boolean>(resolve => { allowPublication = resolve; });
+    const allowed = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+      .mockImplementation(() => { startCheck(); return policy; });
+    const work = broker.execute('browser_tabs',{action:'list'},'A',null,allowed);
+    for (const id of [browser, other]) {
+      const [request] = broker.poll(id,'Chrome',true).requests;
+      await broker.claim(id,request!,epoch);
+      broker.result(id,request!,epoch,{value:{browserId:id,tabs:[],total:0,nextOffset:null}});
+    }
+    await checking;
+    broker.reset();
+    allowPublication(true);
+    expect(await work).toMatchObject({error:expect.stringContaining('BROWSER_LIST_EXPIRED')});
+  });
+
+  it('reports unavailable companions as a failure rather than an empty tab list', async () => {
+    const {broker,wake} = setup();
+    broker.reset();
+    expect(await broker.execute('browser_tabs',{action:'list'},'A',null,async () => true)).toMatchObject({error:expect.stringContaining('BROWSER_OFFLINE')});
+    broker.poll(browser,'Chrome',false); broker.poll(other,'Edge',false);
+    expect(await broker.execute('browser_tabs',{action:'list'},'A',null,async () => true)).toMatchObject({error:expect.stringContaining('BROWSER_EXTENSION_PERMISSION')});
+    expect(wake).not.toHaveBeenCalled();
+  });
+
+  it('requires an exact browser for mutations when several browsers are connected', async () => {
+    const {broker,wake} = setup(); broker.poll(other,'Edge',true);
+    expect(await broker.execute('browser_tabs',{action:'new'},'A',null,async () => true)).toMatchObject({error:expect.stringContaining('BROWSER_REQUIRED')});
+    expect(await broker.execute('browser_action',{tabId:'123'},'A',null,async () => true)).toMatchObject({error:expect.stringContaining('TAB_INVALID')});
+    expect(wake).not.toHaveBeenCalled();
+  });
+
   it('calls a browser that reports no host, or an unknown one, unknown instead of guessing', async () => {
     const {broker} = setup(); broker.poll(browser,'Old build',true); broker.poll(other,'Odd',true,'something-else' as never);
     expect(broker.browsers().map(b => b.host)).toEqual(['unknown','unknown']);

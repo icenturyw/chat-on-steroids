@@ -932,6 +932,12 @@
   "popup_detail_turn_live": {
     "message": "$1 · actif"
   },
+  "popup_gemini_tools_title": {
+    "message": "Outils MCP locaux"
+  },
+  "popup_gemini_tools_hint": {
+    "message": "Dans un chat Gemini, saisissez @ et sélectionnez le connecteur ajouté lors de la configuration (Chat On Steroids Core par défaut). Gemini utilise les outils via l’application de bureau."
+  },
   "popup_no": {
     "message": "non"
   },

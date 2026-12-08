@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
+import type { ToolCallRecord } from '../../shared/session.js';
 import type { OutputPublication } from '../codex/unified-exec.js';
 
 /**
@@ -24,7 +25,14 @@ export interface InboundTiming {
   calls: number;
   phases: Record<InboundPhase, number>;
 }
-const store = new AsyncLocalStorage<{ requestId: string | null; providerSessionKey: string | null; timing?: InboundTiming; publication?: OutputPublication; providerRequest: boolean }>();
+const store = new AsyncLocalStorage<{
+  requestId: string | null;
+  providerSessionKey: string | null;
+  timing?: InboundTiming;
+  publication?: OutputPublication;
+  chatGptRequest: boolean;
+  reportedMcpClient?: ToolCallRecord['reportedMcpClient'];
+}>();
 const openAiSessionStore = new AsyncLocalStorage<string | null>();
 
 /** Fixed-size, process-local numbers only: no payload, credential, path or chat identity. */
@@ -58,11 +66,19 @@ export function formatInboundTiming(timing: InboundTiming): string {
     ` response_tail_ms=${timing.completedAt === null ? 'pending' : ms(performance.now() - timing.completedAt)}`;
 }
 
-/** Runs `body` with the request id of the HTTP request currently being served. */
-export function withInboundRequestId<T>(requestId: string | null, body: () => T, timing?: InboundTiming, publication?: OutputPublication, providerRequest = false, providerSessionKey: string | null = null): T {
-  return store.run({ requestId, providerSessionKey, timing, publication, providerRequest }, body);
+/** Runs `body` with the metadata of the HTTP request currently being served. */
+export function withInboundRequestId<T>(
+  requestId: string | null, body: () => T, timing?: InboundTiming, publication?: OutputPublication,
+  chatGptRequest = false, reportedMcpClient?: ToolCallRecord['reportedMcpClient'],
+  providerSessionKey: string | null = null
+): T {
+  return store.run({ requestId, providerSessionKey, timing, publication, chatGptRequest, reportedMcpClient }, body);
 }
-export function inboundProviderRequest(): boolean { return store.getStore()?.providerRequest === true; }
+export function inboundChatGptRequest(): boolean { return store.getStore()?.chatGptRequest === true; }
+
+export function inboundReportedMcpClient(): ToolCallRecord['reportedMcpClient'] {
+  return store.getStore()?.reportedMcpClient;
+}
 
 /** Shared by calls in one HTTP response; socket completion alone is not a remote receipt. */
 export function inboundPublication(): OutputPublication | undefined {

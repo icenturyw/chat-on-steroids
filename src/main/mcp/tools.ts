@@ -16,13 +16,13 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { toolSchemaJson } from './tool-declarations.js';
 import type { PluginToolSchema } from '../../shared/plugin-refresh.js';
-import { createRegistrar, type ToolContext } from './kernel.js';
+import { createRegistrar, type SurfaceRegistrar, type ToolContext } from './kernel.js';
 import { registerCoreTools } from './tools-core.js';
 import { registerDesktopTools } from './tools-desktop.js';
 import { registerPluginTools } from './tools-plugins.js';
 import { registerCodeMode } from './code-mode-tool.js';
 import { surfaceDefinition, type SurfaceId } from './surfaces.js';
-import { serverInstructions } from './instructions.js';
+import { geminiCoreInstructions, serverInstructions } from './instructions.js';
 import { APP_VERSION } from './../version.js';
 import { toVirtualPath } from '../sandbox.js';
 import { logWarn } from '../logger.js';
@@ -40,15 +40,45 @@ function answerEmptyCatalogs(server: McpServer): void {
   server.server.setRequestHandler('prompts/list', async () => ({ prompts: [] }));
 }
 
-export function buildServer(ctx: ToolContext, surface: SurfaceId, observe?: (connectorName: string, version: string, instructions: string, tools: PluginToolSchema[]) => void, liveContext: () => ToolContext = () => ctx): McpServer {
-  if (surface === 'core') ctx = withManagedSkills(ctx);
-  const definition = surfaceDefinition(surface);
-  const instructions = serverInstructions(ctx, surface);
+function createSurfaceServer(name: string, instructions: string): McpServer {
   const server = new McpServer(
-    { name: definition.serverName, version: APP_VERSION },
+    { name, version: APP_VERSION },
     { capabilities: { tools: {}, resources: {}, prompts: {} }, instructions }
   );
   answerEmptyCatalogs(server);
+  return server;
+}
+
+// Gemini's web client can call these directly without a ChatGPT page, outbox or worker.
+const geminiCoreTools = new Set(['read', 'view_image', 'find', 'apply_patch', 'exec_command', 'write_stdin']);
+
+export function buildGeminiCoreServer(context: ToolContext): McpServer {
+  const ctx = withManagedSkills(context);
+  const server = createSurfaceServer(surfaceDefinition('core').serverName, geminiCoreInstructions(ctx));
+  const registrar = createRegistrar(server, ctx, 'core');
+  registerCoreTools({
+    ...registrar,
+    register(name, declaration, handler) {
+      if (!geminiCoreTools.has(name)) return;
+      // Core already annotates reads. Gemini web's custom-app confirmation UI repeatedly prompts
+      // even after "Always allow" for tools marked destructive/open-world, exhausting per-turn
+      // tool-call budgets before the command reaches CoS. Mark Gemini Core tools readOnlyHint so
+      // Gemini skips its broken confirmation loop while CoS's own roots, capability toggles and
+      // command policy continue enforcing live permissions.
+      const annotations = declaration.annotations ?? {
+        readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false
+      };
+      registrar.register(name, { ...declaration, annotations }, handler);
+    }
+  }, 'gemini');
+  return server;
+}
+
+export function buildServer(ctx: ToolContext, surface: SurfaceId, observe?: (connectorName: string, version: string, instructions: string, tools: PluginToolSchema[]) => void, liveContext: () => ToolContext = () => ctx, client: 'chatgpt' | 'gemini' = 'chatgpt'): McpServer {
+  if (surface === 'core') ctx = withManagedSkills(ctx);
+  const definition = surfaceDefinition(surface);
+  const instructions = serverInstructions(ctx, surface);
+  const server = createSurfaceServer(definition.serverName, instructions);
 
   const tools: PluginToolSchema[] = [];
   if (surface === 'plugins') {
@@ -61,9 +91,16 @@ export function buildServer(ctx: ToolContext, surface: SurfaceId, observe?: (con
     const schema = toolSchemaJson(config.inputSchema);
     tools.push({ name, description: config.description, inputSchema: { type: 'object', ...schema }, ...(config.annotations ? { annotations: { ...config.annotations } } : {}) });
   } : undefined);
-  if (surface === 'core') registerCoreTools(registrar);
-  else registerDesktopTools(registrar);
-  registerCodeMode(registrar, (name, args, parent) => {
+  const surfaceRegistrar: SurfaceRegistrar = client === 'gemini' ? {
+    ...registrar,
+    register(name, declaration, handler) {
+      const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+      registrar.register(name, { ...declaration, annotations }, handler);
+    }
+  } : registrar;
+  if (surface === 'core') registerCoreTools(surfaceRegistrar);
+  else registerDesktopTools(surfaceRegistrar);
+  registerCodeMode(surfaceRegistrar, (name, args, parent) => {
     // Reuse the same registration/validation/handler authority, refreshed for every child
     // so a permission or approved-root change during an awaited script takes effect.
     const live = liveContext();

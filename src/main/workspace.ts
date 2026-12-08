@@ -31,6 +31,7 @@ import path from 'node:path';
 import { rawPromises as fs } from './rawfs.js';
 import type { Root } from '../shared/types.js';
 import { currentCall } from './mcp/call-context.js';
+import { inboundReportedMcpClient } from './mcp/inbound.js';
 import { providerSessionOwner, requestCorrelation } from './session/correlation.js';
 import { isSkillPath, isSkillVirtualPath } from './skill-access.js';
 import { isContained } from './sandbox.js';
@@ -71,7 +72,9 @@ const workspaces = new Map<string, Workspace>();
  */
 function workspaceKeys(): string[] {
   const call = currentCall();
-  if (!call) return [];
+  // A Gemini HTTP request has no conversation-scoped workspace. It must never learn or
+  // consume the legacy anonymous cwd shared by older clients.
+  if (!call || inboundReportedMcpClient() === 'google') return [];
   const keys: string[] = [];
   if (call.caller.conversationId) keys.push(`chat:${call.caller.conversationId}`);
   // The provider key names a caller only while no page proves its chat. A proven chat keeps to its

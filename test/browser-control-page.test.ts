@@ -20,6 +20,35 @@ function page(html: string) {
 afterEach(()=>{for(const dom of windows.splice(0))dom.window.close();});
 
 describe('browser DOM observations and exact targets',()=>{
+  it('reads bounded states from the exact clicked node, including disabled and mixed states',()=>{
+    const {w,run,ref}=page('<input type="checkbox" aria-label="Original" value="private"><button aria-pressed="mixed" aria-expanded="false">Panel</button><details><summary>More</summary></details>');
+    const snap=run<Snapshot>('snapshot');
+    const check=ref(snap,'checkbox "Original"'), panel=ref(snap,'button "Panel"'), summary=ref(snap,'button "More"');
+    const input=w.document.querySelector('input')!;
+    expect(run('beforeClick',{ref:check})).toMatchObject({fields:{checked:'false'}});
+    input.indeterminate=true;
+    input.disabled=true;
+    expect(run('clickState',{ref:check})).toEqual({checked:'mixed'});
+    expect(run('clickState',{ref:panel})).toEqual({pressed:'mixed',expanded:'false'});
+    w.document.querySelector('details')!.open=true;
+    expect(run('clickState',{ref:summary})).toEqual({expanded:'true'});
+    input.replaceWith(input.cloneNode());
+    expect(run('clickState',{ref:check})).toBe(null);
+  });
+
+  it('matches only an eligible same-tab link destination',()=>{
+    const {w,run,ref}=page('<a href="#next">Next</a>');
+    const target=ref(run<Snapshot>('snapshot'),'link "Next"');
+    const link=w.document.querySelector('a')!;
+    const read=()=>run<{destination?:string}>('beforeClick',{ref:target}).destination;
+    expect(read()).toBe('https://fixture.invalid/#next');
+    w.document.head.innerHTML='<base target="_blank">';
+    expect(read()).toBeUndefined();
+    link.target='_self';
+    link.download='file';
+    expect(read()).toBeUndefined();
+  });
+
   it('reads element attributes, layout and styles without acquiring or replacing input refs',()=>{
     const {run,ref,w}=page('<main id="chat" data-turn-id="turn-42"><button id="stop" class="primary" aria-expanded="false" style="position:fixed">Stop</button></main>');
     const target=ref(run<Snapshot>('snapshot'),'button "Stop"');
@@ -91,7 +120,7 @@ describe('browser DOM observations and exact targets',()=>{
 
   it('reports value truncation for per-string, property-count, key and depth limits',()=>{
     const {w}=page('');
-    for(const expression of ['"x".repeat(12001)','Object.fromEntries(Array.from({length:101},(_,i)=>[i,i]))','({a:{b:{c:{d:{e:{f:1}}}}}})','({["k".repeat(201)]:1})']) {
+    for(const expression of ['"x".repeat(120001)','Object.fromEntries(Array.from({length:501},(_,i)=>[i,i]))','({a:{b:{c:{d:{e:{f:1}}}}}})','({["k".repeat(201)]:1})']) {
       expect((w.eval(`boundedBrowserValue(${expression})`) as {truncated:boolean}).truncated).toBe(true);
     }
     expect(w.eval('boundedBrowserValue({ok:true})')).toEqual({value:{ok:true},truncated:false});

@@ -5,7 +5,7 @@ export const BROWSER_TOOLS = [...BROWSER_READ_TOOLS, ...BROWSER_WRITE_TOOLS] as 
 export type BrowserTool = (typeof BROWSER_TOOLS)[number];
 
 export const BROWSER_LIMITS = {
-  clients: 8, pending: 32, timeoutMs: 25_000, presenceMs: 75_000,
+  clients: 8, pending: 32, timeoutMs: 25_000, evaluateTimeoutMs: 60_000, presenceMs: 75_000,
   textChars: 24_000, resultBytes: 1_800_000, imageBytes: 1_200_000
 } as const;
 

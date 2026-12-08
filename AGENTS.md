@@ -1010,7 +1010,27 @@ history only, never process custody or output receipts.
 The model-facing Recording context notice replaces the allow-unattributed Identity notice
 for these calls, preserving its request-owned process/run-id and later-exact-proof guidance.
 It omits the recovery-check ETA because provisional placement cannot promise an identity
-recovery time. The strict/refused identity notice and its recovery instructions are unchanged.
+recovery time. Calls with neither a request id nor an OpenAI session key still record under
+Unattributed. Their MCP response carries the tool's output or specific refusal without the
+ChatGPT attribution advisory. The strict and Desktop caller checks apply as usual.
+
+The MCP ingress recognizes Google Connected Apps' single `User-Agent: Google` as a reported
+client family. The Core card in Setup explains how to add its public HTTPS URL to Gemini.
+The Core server registers its file and terminal handlers with the same permission checks
+and with explicit tool annotations for Gemini. The family label grants no caller identity.
+Google's HTTP request ids have no ChatGPT page mate. Mixed Google and OpenAI session or
+workflow evidence is refused. Google calls appear as **Google MCP** in Activity and the
+Unattributed tool history. Google requests have no learned cwd. With multiple approved
+folders, a command needs its workdir and a patch needs full paths. A retained terminal
+returns a random `session_token` alongside the numeric process id in text and structured
+output. Gemini's `write_stdin` checks both using the existing process owner table. The
+table keeps the token digest and recorded history masks the token. ChatGPT's connection
+clocks, connector proof and schema refresh only accept their own traffic. The private-app
+HTTP handshake, shell invocation, process continuation and refusal paths are exercised by
+`test/mcp.test.ts`. On 2026-12-03 a signed-in Gemini web chat selected the existing Core
+connector and returned both an unpublished random file value and its PowerShell SHA-256.
+Both matched local measurements. The live Google MCP history recorded successful `read`
+and `exec_command` calls. The Electron process serving this check predated the last build.
 
 After a local identity refusal, `kernel.ts` appends one **Identity recovered** notice to an
 eligible outer tool result once exact request/conversation/session proof is available. Refusal
@@ -1752,6 +1772,7 @@ hide/reopen, tabs, Ctrl+C, exit codes, resize and closing against isolated state
 
 `view_image` accepts PNG/JPEG/GIF/WebP under an 8 MiB raw bound and explicit decoded-pixel/memory
 limits. Structural checks plus actual Sharp/libvips pixel decoding precede an MCP image block.
+Its MCP annotations mark the approved local image read as read-only and non-destructive.
 Metadata parsing alone is insufficient. Return one native image copy, not duplicate base64 in
 structured output. Its validator also owns code-mode emitted-image admission.
 JPEG end markers terminate the codestream, not necessarily the containing file; trailing bytes
@@ -3052,6 +3073,12 @@ browser; the user must use the profile containing the companion. There is no aut
 The popup has no extension-reload action. The temporary debug button, handler and opener
 script are retired; manual extension reload uses the browser's normal extension management.
 
+On a committed Gemini tab the popup shows how to select Core with `@` in Gemini.
+Advanced reports the companion's local bridge status and offers its usual reconnect action.
+Gemini calls Core through Google's servers. The worker returns only the Gemini site and tab
+identity, so the popup has no Gemini recorder, request trace or per-chat connection receipt.
+The popup and worker regression tests cover navigation and delayed bridge or tab replies.
+
 Content↔MAIN messages need the expected source, type, nonce and navigation epoch. MAIN evidence
 is untrusted data, not instructions or filesystem permission. Prefer bounded observations of
 the current document over repeated full Fiber/DOM scans. Shared selectors belong in the DOM
@@ -3149,17 +3176,19 @@ Its 25-second RPCs are independent of the durable chat outbox: a dispatched acti
 is unconfirmed, never reissued. When a Goal or Loop run ends (switched off, or the helper says the goal is met) the app asks each
 connected browser, by the internal `browser_tabs` action `release-owned` that the tool schema does not offer a model, to release
 only that session's tab claims (#2286): nothing is closed, navigated, focused or scripted. It waits while a turn or a tool call
-still runs, and does nothing while a Compact & Resume holds the chat. Browser-incarnation tab handles avoid guessing between browser
-profiles; multiple browsers require explicit selection. Each entry of the `browser_tabs list` browsers
-list (`id`, `name`, `enabled`) also carries `host`: `cos` for the built-in browser, `browser` for an
-ordinary one, `unknown` when the extension build sent no usable `x-extension-host` (an older build). A
-tab list from one browser carries `browser: { id, name, host }`, also when it is the only one connected;
-the broker writes it from its own poll record, never from the extension's reply. `host` is discovery
-information on the same trust as the header the app already routes by (the extension reports it itself): it says
-which kind of browser an id belongs to, not who controls it, and it is not proof of ownership or a host
-generation (#482). The MV3 custodian persists leases and
-one pending result receipt in session storage. After worker reconstruction it renews debugger
-subscriptions; it does not auto-attach a debugger Chrome has cancelled. Detach/unpair/restart
+still runs, and does nothing while a Compact & Resume holds the chat.
+
+Unscoped tab listing asks each connected browser in parallel,
+with a bounded page and continuation offset per browser. A partial failure is reported on that
+browser's entry, and an unavailable companion is a tool error. Browser-incarnation tab handles
+preserve exact targets. Creating a tab with several browsers connected requires `browserId`.
+An unavailable browser tool is a blocker for background work until the companion can serve it.
+Each browser entry includes `host` (`cos`, `browser`, or `unknown`), reported by the extension's
+`x-extension-host` header. A list from one browser includes `browser: { id, name, host }` from
+the broker's poll record. `host` identifies the type of browser for discovery only (#482).
+The MV3 custodian persists leases and one pending result receipt in session storage. After worker
+reconstruction it renews debugger subscriptions; it does not auto-attach a debugger Chrome has
+cancelled. Detach/unpair/restart
 revoke custody. In-flight work cannot borrow a replacement lease.
 An attach refusal before acquisition removes only its provisional lease. Cleanup may detach
 only a debugger that this attach actually acquired; it cannot cancel the orchestration debugger.
@@ -3169,8 +3198,10 @@ refs and screenshot coordinates. Isolated-world traversal covers open shadow roo
 iframe selection; MAIN-world evaluation supports async expressions. Cross-origin iframe input
 uses that frame's debugger widget after checking parent geometry/obstruction. Viewport screenshot
 coordinates in a viewport or clipped viewport screenshot require the exact image id and unchanged viewport; full-page images are inspection
-only. Native mouse position and clipboard are untouched. Results report dispatch acceptance,
-not proof the website completed an action.
+only. Native mouse position and clipboard are untouched. Results report dispatch acceptance.
+A single left ref click may also report a semantic change on the original element or an exact
+same-tab link destination. Unverified clicks require a fresh observation before retrying.
+Upload completion and submission still require evidence from the site.
 Snapshots retain independently actionable descendants and visible body text of named containers,
 traverse `display: contents` wrappers, and expose each contenteditable host once. Native selects
 include bounded options with exact values and selected/disabled state; canvas refs identify targets,

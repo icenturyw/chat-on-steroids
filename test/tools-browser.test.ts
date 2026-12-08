@@ -39,6 +39,18 @@ beforeEach(()=>{
 });
 
 describe('Desktop browser invocation boundary',()=>{
+  it.each([false,true])('withholds click evidence if screen access is absent at dispatch or return (initial=%s)',async(initial)=>{
+    state.caps.screen=initial;
+    state.execute.mockImplementationOnce(async()=>{
+      state.caps.screen=!initial;
+      return {value:{accepted:true,verification:{status:'observed',changes:{checked:{before:'false',after:'true'}}}}};
+    });
+    const result=await registrar().call('browser_action',{tabId,pageId,action:'click',ref:'button'});
+    expect(state.execute.mock.calls[0]?.[1].suppressClickReadback).toBe(initial ? undefined : true);
+    expect(result.structuredContent.value).toMatchObject({accepted:true,verification:{status:'unverified'}});
+    expect(result.content[0].text).not.toContain('checked');
+  });
+
   it.each([
     [{overflow:true},'retention_limit_exceeded'],
     [{invalidBytes:true},'invalid_stream_bytes'],

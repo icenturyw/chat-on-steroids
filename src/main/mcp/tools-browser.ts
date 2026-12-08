@@ -27,7 +27,7 @@ const screenshotClip = z.object({
 
 const declarations: Record<BrowserTool, { description: string; inputSchema: z.ZodType }> = {
   browser_tabs: {
-    description: 'Find and operate tabs in the user\'s existing browser through the companion extension. List first: access.snapshot and access.input show the usable operation; pendingUrl shows a destination still loading. DOM reviews use browser_snapshot directly without attach, including protected ChatGPT tabs. New opens the requested URL in the background and returns created plus attached separately; an attachmentError does not undo creation or authorize another new tab. Attach for input, screenshots, captured diagnostics or JavaScript. Release leaves the page open. External browser plugins use separate tabs and handles.',
+    description: 'Find and operate tabs in the user\'s existing browser through the companion extension. List searches connected browsers by title or URL and returns exact tabIds. When several browsers are connected, limit and offset apply per browser. Use browserId to page one browser or to choose where new opens a tab. If discovery fails, check the companion connection and keep background work on browser_* tools. access.snapshot and access.input show the usable operation; pendingUrl shows a destination still loading. DOM reviews use browser_snapshot directly without attach, including protected ChatGPT tabs. New opens the requested URL in the background and returns created plus attached separately; an attachmentError does not undo creation or authorize another new tab. Attach for input, screenshots, captured diagnostics or JavaScript. Release leaves the page open. External browser plugins use separate tabs and handles.',
     inputSchema: z.object({ action: z.enum(['list', 'attach', 'new', 'release', 'close']), browserId: z.string().uuid().optional(), tabId: tabId.optional(), url: z.string().max(8192).optional(),
       filter:z.string().max(200).optional().describe('List: match title or URL.'),offset:z.number().int().min(0).max(100000).default(0),limit:z.number().int().min(1).max(500).default(100) }).strict()
       .superRefine((v, c) => { if (['attach', 'release', 'close'].includes(v.action) && !v.tabId) c.addIssue({ code: 'custom', path: ['tabId'], message: 'Required for this action' }); })
@@ -47,7 +47,7 @@ const declarations: Record<BrowserTool, { description: string; inputSchema: z.Zo
       .superRefine((v,c) => { if (v.action === 'url' && !v.url) c.addIssue({ code: 'custom', path: ['url'], message: 'URL required' }); })
   },
   browser_action: {
-    description: 'Background tab input: click/hover by DOM ref or viewport screenshot coordinates, fill/type, select, key chords, scroll, drag, and JavaScript dialogs. Ref input resolves the live element; stale pages or obstructed targets fail. No OS cursor or clipboard changes. Observe after input to verify.',
+    description: 'Background tab input: click/hover by DOM ref or viewport screenshot coordinates, fill/type, select, key chords, scroll, drag, and JavaScript dialogs. Stale pages or obstructed targets fail. A single left ref click can report verification.changes or an observed link destination. For unverified or missing evidence, inspect the expected result before retrying. No OS cursor or clipboard changes.',
     inputSchema: z.object({ ...target, action: z.enum(['click', 'hover', 'fill', 'type', 'select', 'key', 'scroll', 'drag', 'dialog']), ref: ref.optional(), ...point,
       text: z.string().max(24000).optional(), key: z.string().max(100).optional().describe('Character or case-insensitive named key (Enter/Return, Escape/Esc, Tab, Space, arrows), optionally Control/Shift/Alt/Meta+key. Optional ref focuses that exact target first; otherwise uses current page focus.'),
       holdMs: z.number().int().min(0).max(2000).optional().describe('Key only: hold down for this many milliseconds, then release in the same call. Useful for canvas movement; defaults to a tap.'), values: z.array(z.string().max(1000)).max(50).optional(),
@@ -112,8 +112,14 @@ export function registerBrowserTools(reg: SurfaceRegistrar): void {
           return attached === 'current' && !isChatBlocked(chat) && !compactingConversation(chat) &&
             !retiredWorkerForConversation(chat) && !dormantWorkerNotice(chat) && !endedWorkerNotice(chat) && effectiveCapabilities(getConfig())[capability];
         };
-        const result = await browserControl.execute(tool, args, owner, exact?.conversationId ?? caller?.conversationId ?? null, allowed);
+        const click = tool === 'browser_action' && args.action === 'click';
+        const suppressReadback = click && !effectiveCapabilities(getConfig()).screen;
+        const result = await browserControl.execute(tool, suppressReadback ? {...args,suppressClickReadback:true} : args, owner, exact?.conversationId ?? caller?.conversationId ?? null, allowed);
         if (result.error) return fail(result.error);
+        if (click && (suppressReadback || !effectiveCapabilities(getConfig()).screen) &&
+            result.value && typeof result.value === 'object' && 'verification' in result.value) {
+          result.value = {...result.value, verification:{status:'unverified'}, message:'Input dispatched; observe the page to verify the effect.'};
+        }
         if (tool === 'browser_screenshot' && args.clip) {
           // Older extensions ignore clip and return an ordinary viewport image.
           const requested = screenshotClip.parse(args.clip);

@@ -338,8 +338,7 @@ it.runIf(process.platform === 'win32').each([true, false])('routes sky through D
   const token = /element_token="([^"]+)"/.exec(tree)?.[1];
   expect(token).toBe('g17_s4_e1');
   const clicked = await rpc('tools/call', { name: 'exec', arguments: { code: `await sky.click(${JSON.stringify({ window: publicWindow, element_token: token })}); text("accepted");` } }, who.requestId, 'desktop');
-  expect(emittedText(clicked)).toBe('accepted');
-  if (!attributed) expect(text(clicked)).toContain('does not switch on Read-only mode or disable tools');
+  expect(text(clicked)).toBe('accepted');
   expect(action).toHaveBeenCalledExactlyOnceWith([{ type: 'click_ref', ref: token, button: 'left', count: 1, semanticOnly: true }], { window: 77, app: 'fixture.exe' });
   expect(callers).toEqual([who.session.id, who.session.id]);
   ctx.caps = { ...ctx.caps, control: false };

@@ -784,6 +784,38 @@ it('walks the Firefox add-on install, without Developer mode or a folder', async
   expect(document.querySelector<HTMLOptionElement>('#chatBrowser option[value="firefox"]')?.textContent).toBe('Mozilla Firefox');
 });
 
+it('opens Gemini setup from Core without forwarding the endpoint or treating the OpenAI tunnel as a public URL', async () => {
+  const openLink = vi.fn(async () => ({ ok: true, data: true }));
+  const writeClipboard = vi.fn(async () => ({ ok: true, data: true }));
+  const mounted = await mountChat({}, [], { openLink, writeClipboard });
+  const state = structuredClone(mounted.state);
+  const publicUrl = 'https://tunnel.example.test/mcp/test-core';
+  const localUrl = 'http://127.0.0.1:28767/mcp/test-core';
+  state.config.tunnel.kind = 'cloudflared';
+  state.status.surfaces = [{ id: 'core', connectorName: 'Core', description: 'Core tools', cardSummary: '', optional: false,
+    available: true, localUrl, publicUrl, tools: ['read'], state: 'live', detail: '', lastRequestAt: null, lastToolCallAt: null }];
+  mounted.push(state);
+  const card = document.querySelector<HTMLElement>('#connectorCards .connector')!;
+  const guide = card.querySelector<HTMLDetailsElement>('#geminiCoreSetup')!;
+  guide.open = true;
+  const input = [...card.querySelectorAll('input')].find(field => field.value === publicUrl)!;
+  input.parentElement!.querySelector('button')!.click();
+  expect(writeClipboard).toHaveBeenCalledWith(publicUrl);
+  guide.querySelector('a')!.click();
+  expect(openLink).toHaveBeenCalledWith('https://gemini.google.com/apps', { external: true });
+  expect(guide.textContent).not.toContain(publicUrl);
+
+  state.config.tunnel.kind = 'openai';
+  state.status.surfaces[0].publicUrl = null;
+  mounted.push(state);
+  expect(document.getElementById('geminiCoreSetup')).toBe(guide);
+  expect(guide.open).toBe(true);
+  expect(guide.textContent).toContain('named Cloudflare tunnel');
+  expect(guide.textContent).toContain('server-sent events (SSE)');
+  expect(guide.textContent).toContain('Gemini cannot reach the OpenAI tunnel or localhost');
+  expect([...guide.closest('.connector')!.querySelectorAll('input')].map(field => field.value)).not.toContain(localUrl);
+});
+
 it('preserves optional Desktop disclosures and inline screenshots across status pushes', async () => {
   const mounted = await mountChat();
   const state = structuredClone(mounted.state) as any;

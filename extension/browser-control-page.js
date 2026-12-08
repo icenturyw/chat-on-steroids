@@ -164,7 +164,36 @@ export function browserPage(operation, args) {
       text: lines.join('\n'), truncated, visited, elements, refs: [...state.refs.keys()] };
   }
 
+  // Only expose small semantic states. Text, field values and arbitrary attributes
+  // are unnecessary for a click receipt.
+  const clickState = element => {
+    const result = {};
+    for (const name of ['checked','pressed','expanded','selected']) {
+      const value = element.getAttribute('aria-' + name);
+      if (value === 'true' || value === 'false' || value === 'mixed' && (name === 'checked' || name === 'pressed')) result[name] = value;
+    }
+    if (element.matches('input[type=checkbox],input[type=radio]')) {
+      result.checked = element.type === 'checkbox' && element.indeterminate ? 'mixed' : String(element.checked);
+    }
+    if (element.matches('details > summary') && element.parentElement.querySelector(':scope > summary') === element) {
+      result.expanded = String(element.parentElement.open);
+    }
+    return result;
+  };
+  if (operation === 'clickState') {
+    const original = state.refs.get(args.ref);
+    return original?.isConnected ? clickState(original) : null;
+  }
   const element = resolve(args.ref);
+  if (operation === 'beforeClick') {
+    let destination;
+    if (element.matches('a[href]:not([download])') && window === window.top &&
+        ['', '_self'].includes((element.getAttribute('target') ?? document.querySelector('base[target]')?.target ?? '').toLowerCase())) {
+      const href = element.href;
+      if (typeof href === 'string' && href.length <= 8192 && /^https?:\/\//i.test(href) && href !== location.href) destination = href;
+    }
+    return {fields:clickState(element),destination};
+  }
   if (operation === 'point') {
     const before = element.getBoundingClientRect();
     if (!args.noScroll && (before.left < 0 || before.top < 0 || before.right > innerWidth || before.bottom > innerHeight)) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
@@ -223,12 +252,12 @@ export function browserPage(operation, args) {
 
 /** Bounded serialization runs at the producer, before CDP copies a value into the worker. */
 export function boundedBrowserValue(value) {
-  let budget = 20000, truncated = false;
+  let budget = 200000, truncated = false;
   const seen = new WeakSet();
   const read = (v, depth) => {
     if (budget <= 0) { truncated = true; return '[truncated]'; }
     if (v === null || typeof v === 'boolean' || typeof v === 'number') { budget -= 20; return v; }
-    if (typeof v === 'string') { const result = v.slice(0, Math.max(0, Math.min(budget, 12000))); budget -= result.length; if (result.length < v.length) { truncated = true; return result + '…[truncated]'; } return result; }
+    if (typeof v === 'string') { const result = v.slice(0, Math.max(0, Math.min(budget, 120000))); budget -= result.length; if (result.length < v.length) { truncated = true; return result + '…[truncated]'; } return result; }
     if (typeof v !== 'object') return String(v).slice(0, 100);
     if (seen.has(v)) return '[circular]';
     if (depth >= 5) { truncated = true; return '[depth limit]'; }
@@ -238,7 +267,7 @@ export function boundedBrowserValue(value) {
     let count = 0;
     for (const key in v) {
       if (!Object.prototype.hasOwnProperty.call(v,key)) continue;
-      if (++count > 100 || budget <= 0) { truncated = true; result[Array.isArray(v) ? result.length : '__truncated'] = true; break; }
+      if (++count > 500 || budget <= 0) { truncated = true; result[Array.isArray(v) ? result.length : '__truncated'] = true; break; }
       const descriptor = Object.getOwnPropertyDescriptor(v,key);
       budget -= key.length + 4;
       const item = descriptor && 'value' in descriptor ? read(descriptor.value, depth + 1) : '[accessor]';

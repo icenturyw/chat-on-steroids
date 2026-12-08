@@ -25,6 +25,14 @@ const page = `<!doctype html><meta charset=utf-8><title>Browser Control Fixture<
 <h1>Background fixture</h1><button id=click>Increment counter</button><output id=count>0</output><br><label>Notes<textarea id=notes></textarea></label><label>Choice<select id=choice><option value=one>One</option><option value=two>Two</option></select></label><div id=shadow></div><iframe id=child></iframe>
 <script>let count=0;document.querySelector('#click').onclick=()=>{document.querySelector('#count').textContent=++count;console.log('fixture-click',count);fetch('/api',{method:'POST',body:'fixture-body'})};const shadow=document.querySelector('#shadow').attachShadow({mode:'open'});shadow.innerHTML='<button id=shadowButton>Shadow action</button>';shadow.querySelector('button').onclick=()=>console.warn('shadow-click');document.querySelector('#child').src=location.href.replace('127.0.0.1','localhost').replace('/fixture','/frame');</script>`;
 const server = http.createServer(async (req,res) => {
+  if (req.url === '/click-proof') {
+    res.writeHead(200,{'content-type':'text/html'});
+    res.end(`<!doctype html><title>Click receipt fixture</title>
+      <label><input type=checkbox>Original work</label><details><summary>Show panel</summary>Panel contents</details><a href="#destination">Local destination</a>
+      <button aria-pressed="false" onclick="const next=this.cloneNode(true); next.setAttribute('aria-pressed','true'); this.replaceWith(next)">Replace control</button>
+      <button aria-expanded="false" onmouseenter="this.setAttribute('aria-expanded','true')">Hover expansion</button>`);
+    return;
+  }
   if (req.url === '/rpc' && req.headers['x-fixture-key'] === apiKey) {
     const chunks=[];for await (const chunk of req) chunks.push(chunk);
     const body=JSON.parse(Buffer.concat(chunks).toString());let value;
@@ -109,6 +117,17 @@ try {
   report.checks.push('protected-tab DOM inspection without ownership or debugger loss; document-targeted reads; concrete CSS scope errors');
   await tool('browser_tabs',{action:'attach',tabId});
   let snap=await snapshot(tabId);assert.ok(snap.text.includes('Background fixture'));assert.ok(refFor(snap,'Shadow action'));report.checks.push('existing tab attachment; DOM and shadow-root references');
+  const proofTab=(await tool('browser_tabs',{action:'new',url:base+'/click-proof'})).value.tabId;
+  const proof=await snapshot(proofTab);
+  const checkedClick=async name=>(await tool('browser_action',{tabId:proofTab,pageId:proof.pageId,action:'click',ref:refFor(proof,name)})).value;
+  assert.deepEqual((await checkedClick('checkbox "Original work"')).verification,{status:'observed',changes:{checked:{before:'false',after:'true'}}});
+  assert.deepEqual((await checkedClick('button "Show panel"')).verification,{status:'observed',changes:{expanded:{before:'false',after:'true'}}});
+  assert.deepEqual((await checkedClick('Replace control')).verification,{status:'unverified'});
+  assert.deepEqual((await checkedClick('Hover expansion')).verification,{status:'unverified'});
+  assert.deepEqual((await checkedClick('link "Local destination"')).verification,{status:'observed',navigation:'link_destination'});
+  assert.equal((await snapshot(proofTab)).url,base+'/click-proof#destination');
+  await tool('browser_tabs',{action:'close',tabId:proofTab});
+  report.checks.push('background ref clicks observe checkbox, disclosure, and exact same-tab link destination');
   if(process.env.COS_BROWSER_FOCUS_PROBE==='1') {
     const worker=(await cdp('Target.getTargets')).targetInfos.find(t=>t.type==='service_worker'&&t.url.endsWith('/fixture.js'));
     const session=(await cdp('Target.attachToTarget',{targetId:worker.targetId,flatten:true})).sessionId;
@@ -133,7 +152,8 @@ try {
   report.checks.push('foreign DOM reviews and scoped inspection preserve owner refs; foreign input refused');
   assert.equal(snap.visibility,'visible');assert.equal(snap.focused,true);
   const clickStarted=Date.now();
-  await tool('browser_action',{tabId,pageId:snap.pageId,action:'click',ref:refFor(snap,'Increment counter')});
+  const counter=await tool('browser_action',{tabId,pageId:snap.pageId,action:'click',ref:refFor(snap,'Increment counter')});
+  assert.deepEqual(counter.value.verification,{status:'unverified'});
   assert.ok(Date.now()-clickStarted<2000,'Hidden-tab input must not wait for the five-second compositor timeout');
   await tool('browser_action',{tabId,pageId:snap.pageId,action:'fill',ref:refFor(snap,'Notes'),text:'Hello\nworld'});
   await tool('browser_action',{tabId,pageId:snap.pageId,action:'select',ref:refFor(snap,'Choice'),values:['two']});
@@ -162,7 +182,7 @@ try {
   assert.ok(refFor(snap,'textbox "Composer"'));assert.ok(!snap.text.includes('textbox "First line"'));
   assert.ok(snap.text.includes('option "Team plan" value="team"'));assert.ok(snap.text.includes('option "Old plan" value="old" (disabled)'));
   await tool('browser_action',{tabId,pageId:snap.pageId,action:'select',ref:refFor(snap,'combobox "Audit plan"'),values:['team']});
-  const observation=(await tool('browser_evaluate',{tabId,pageId:snap.pageId,expression:'({selected:document.querySelector("#auditPlan").value,large:"x".repeat(12001)})'})).value;
+  const observation=(await tool('browser_evaluate',{tabId,pageId:snap.pageId,expression:'({selected:document.querySelector("#auditPlan").value,large:"x".repeat(200001)})'})).value;
   assert.equal(observation.value.selected,'team');assert.equal(observation.truncated,true);
   report.checks.push('display:contents composer; one editing host; named-container text; canvas ref; exact select values; truthful evaluation truncation');
   await tool('browser_action',{tabId,pageId:snap.pageId,action:'fill',ref:refFor(snap,'Nested editor'),text:'nested'});
@@ -209,7 +229,7 @@ try {
   await tool('browser_action',{tabId,pageId:childSnap.pageId,action:'click',ref:refFor(childSnap,'Frame action')});
   await until(async()=>(await tool('browser_evaluate',{tabId,pageId:childSnap.pageId,frameId:child.frameId,expression:'document.body.dataset.clicked'})).value.value==='yes','Frame click effect',2500);report.checks.push('cross-origin frame reference click with parent viewport conversion');
   const bounded=(await tool('browser_evaluate',{tabId,pageId:snap.pageId,expression:'(()=>{const a=[];a[4000000000]="last";return {array:a,long:"x".repeat(1000000)};})()'})).value;
-  assert.ok(JSON.stringify(bounded).length<25000);assert.deepEqual(bounded.value.array,['last']);report.checks.push('sparse arrays and large evaluation strings remain bounded');
+  assert.equal(bounded.truncated,true);assert.ok(JSON.stringify(bounded).length<121000);assert.deepEqual(bounded.value.array,['last']);report.checks.push('sparse arrays and large evaluation strings remain bounded');
   workerSession=(await cdp('Target.attachToTarget',{targetId:worker.targetId,flatten:true})).sessionId;
   await cdp('Runtime.evaluate',{expression:'restartControl()',awaitPromise:true},workerSession);
   const restored=await snapshot(tabId);assert.notEqual(restored.pageId,snap.pageId);snap=restored;

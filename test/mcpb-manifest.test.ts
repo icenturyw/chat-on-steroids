@@ -96,7 +96,7 @@ describe('getMcpConfigForManifest', () => {
   const manifest = McpbManifestSchema.parse(base('0.3', {
     server: { type: 'node', entry_point: 'e.js', mcp_config: {
       command: 'node', args: ['${__dirname}${/}e.js', '${user_config.dirs}', '--flag=${user_config.flag}'], env: { K: '${user_config.key}', H: '${HOME}' },
-      platform_overrides: { win32: { command: 'node.exe' }, linux: { args: ['linux.js'] } } } },
+      platform_overrides: { win32: { command: 'node.exe', env: { H: 'windows', EXTRA: 'added' } }, linux: { args: ['linux.js'] } } } },
     user_config: {
       key: { type: 'string', title: 't', description: 'd', required: true },
       dirs: { type: 'directory', title: 't', description: 'd', multiple: true, default: ['/a', '/b'] },
@@ -111,7 +111,10 @@ describe('getMcpConfigForManifest', () => {
       command: 'node', args: ['/ext/e.js', '/a', '/b', '--flag=false'], env: { K: 'secret', H: '/home/u' },
     });
     expect(resolve({ key: 'v', flag: true, dirs: ['/x'] })?.args).toEqual(['/ext/e.js', '/x', '--flag=true']);
-    expect(resolve({ key: 'v' }, 'win32')?.command).toBe('node.exe');
+    expect(resolve({ key: 'v' }, 'win32')).toMatchObject({
+      command: 'node.exe', env: { K: 'v', H: 'windows', EXTRA: 'added' },
+    });
+    expect(resolve({ key: 'v' })?.env).toEqual({ K: 'v', H: '/home/u' });
     expect(resolve({ key: 'v' }, 'linux')?.args).toEqual(['linux.js']);
   });
 

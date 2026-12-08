@@ -208,7 +208,7 @@ export function getMcpConfigForManifest(options: {
   if (override) {
     result.command = override.command || result.command;
     result.args = override.args || result.args;
-    result.env = override.env || result.env;
+    if (override.env) result.env = { ...base.env, ...override.env };
   }
   if (requiredConfigMissing(manifest, userConfig)) return undefined;
   const variables: Variables = { __dirname: extensionPath, pathSeparator, '/': pathSeparator, ...systemDirs };

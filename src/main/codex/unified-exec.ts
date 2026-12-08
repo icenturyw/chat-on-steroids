@@ -980,8 +980,6 @@ export class UnifiedExecProcessManager {
         } else {
           try {
             await process.write(request.input);
-            // A brief window so the child's reaction is more likely to land in the poll below.
-            await sleep(100);
           } catch (error) {
             const status = this.refreshProcessState(request.processId);
             if (status.kind === 'exited') {

@@ -23,6 +23,29 @@ const truncationPolicy = { kind: 'tokens' as const, tokens: 10_000 };
 beforeEach(() => { pty.data = null; pty.exit = null; manager = new UnifiedExecProcessManager(1_000); });
 afterEach(async () => { await manager.terminateAllProcesses(); });
 
+it('collects the response within the requested window after a terminal accepts input', async () => {
+  const processId = manager.allocateProcessId();
+  await manager.execCommand({
+    command: ['fixture-pty'], shellType: 'bash', hookCommand: 'terminal input timing',
+    processId, yieldTimeMs: 1, maxOutputTokens: undefined, truncationPolicy,
+    cwd: process.cwd(), displayCwd: '/fixture', env: {}, tty: true
+  });
+  vi.useFakeTimers();
+  try {
+    let output: string | undefined;
+    const writing = manager.writeStdin({ processId, input: 'next', yieldTimeMs: 250,
+      maxOutputTokens: undefined, truncationPolicy }).then(result => { output = result.rawOutput.toString(); });
+    await vi.advanceTimersByTimeAsync(200);
+    pty.data!('response');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(output).toBe('response');
+    await writing;
+  } finally {
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+  }
+});
+
 it('drains each PTY chunk once without suppressing a newly emitted screen repaint', async () => {
   const processId = manager.allocateProcessId();
   const started = await manager.execCommand({

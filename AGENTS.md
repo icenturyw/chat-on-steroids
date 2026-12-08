@@ -1584,7 +1584,8 @@ check happens first, at capture time, and the patch takes no checkpoint and runs
 
 One app-lifetime `codex/manager.ts` owns `UnifiedExecProcessManager`. `exec_command` runs a shell,
 returns output and a process id; `write_stdin` continues that same process, sends input
-or drains output. Caller isolation is in `ownership.ts`, not separate managers per request.
+or drains output. A successful terminal write starts its bounded output collection window immediately.
+Caller isolation is in `ownership.ts`, not separate managers per request.
 
 Every successful launch also returns a session id when it finishes immediately. Empty
 `write_stdin` calls can reread completed output after direct polling or automatic delivery;
@@ -6217,6 +6218,7 @@ captures the existing ComposerDraftOwner before the await, so a later chat canno
 The optional Plugins connector proxies installed enabled MCP servers. `catalog.ts` describes
 reviewed entries; `installer.ts` owns installation/package materialization; `manager.ts` owns
 stdio/remote clients; `exposure.ts` owns accepted live tools; `oauth.ts` owns authorization.
+For MCPB bundles, platform environment entries override matching manifest keys and inherit the other base entries.
 Local npm/Python/MCPB packages and remote endpoints have different setup needs. Editor plugins
 such as Blender also need the editor-side addon and a successful readiness probe.
 Each local installation keeps its stable plugin UUID and an exclusively created short

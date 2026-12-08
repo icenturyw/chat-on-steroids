@@ -71,7 +71,7 @@ const DESCRIPTIONS: Record<string, string> = {
   list_apps: 'List installed and running Windows apps with their exact owned windows.',
   launch_app: 'Launch an observed app id or explicit .exe path/name, without command arguments. Observe its window afterward.',
   get_window_state: 'Observe without activation. include_text adds controls, element tokens and observed toggle/expand states. query matches name/automation id, role filters type, max_elements limits results. Search implies text. include_screenshot:false skips pixels.',
-  verify_state: 'Verify one exact Windows window and one exact non-password Edit value. Returns satisfied, unsatisfied or unknown after bounded stable samples and never creates an action token.',
+  verify_state: 'Sample one non-password Edit in the given window. Returns satisfied, unsatisfied or unknown. No action token.',
   click: 'Use element_token for a background left click. Index and x/y clicks may use the physical mouse. Reobserve after input.',
   press_key: 'Press a keysym-style key or chord (Control_L+s) in the exact window. The plus key accepts plus, + or Control_L++. Automatically activates its target.',
   type_text: 'Type literal text in the exact window. Multiline text uses clipboard paste and the existing clipboard-write permission.',

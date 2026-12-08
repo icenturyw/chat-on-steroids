@@ -1292,6 +1292,7 @@
   let pendingObjectiveSend = null;
   /** Set while a specific goal is being saved or its opening message written. */
   let objectiveBusy = false;
+  let objectiveStopTask = null;
   /** The last specific-goal failure, in the app's words, until the next attempt replaces it. */
   let objectiveError = '';
   /**
@@ -2099,6 +2100,7 @@
     pendingObjectiveMode = 'goal';
     pendingObjectiveSend = null;
     objectiveBusy = false;
+    objectiveStopTask = null;
     objectiveError = '';
     removeStagePanel();
     generating = false;
@@ -3010,9 +3012,9 @@
             const stored = reply.data && typeof reply.data.objective === 'string' ? reply.data.objective : carried;
             const switched =
               reply.data && typeof reply.data.mode === 'string' && typeof reply.data.enabled === 'boolean'
-                ? { enabled: reply.data.enabled, mode: reply.data.mode, own: true }
+                ? { enabled: reply.data.enabled, configuredEnabled: reply.data.enabled, mode: reply.data.mode, own: true }
                 : null;
-            goalConfig = { ...(goalConfig || {}), ...(switched || {}), objective: stored };
+            goalConfig = { ...(goalConfig || {}), ...(switched || {}), objective: stored, objectiveSavePending: false };
           } else {
             objectiveError = replyError(reply) || t('content_goal_save_failed', 'the goal could not be saved to this chat');
           }
@@ -7932,8 +7934,8 @@
     // One setting, one control. The app sends the mode beside `enabled`, so there is a single
     // value to read and the slider can only ever be in one of its three positions.
     const mode = goal && goal.mode === 'loop' ? 'loop' : 'goal';
-    const goalOn = Boolean(goal && (goal.configuredEnabled ?? goal.enabled)) && mode === 'goal';
-    const loopOn = Boolean(goal && (goal.configuredEnabled ?? goal.enabled)) && mode === 'loop';
+    const goalOn = Boolean(goal && !goal.objectiveSavePending && (goal.configuredEnabled ?? goal.enabled)) && mode === 'goal';
+    const loopOn = Boolean(goal && !goal.objectiveSavePending && (goal.configuredEnabled ?? goal.enabled)) && mode === 'loop';
     // Whether this chat has moved its own switch, which is what tells an Off somebody chose
     // here from an Off inherited from the app-wide setting. Only the second lets a saved goal
     // speak for the chat — see goalArmedFor() in src/main/goal.ts, which this mirrors.
@@ -7947,14 +7949,15 @@
       : '';
     // Is anything driving this chat at all? A saved goal is enough on its own, but only for a
     // chat that has never moved its own switch — the same rule the app applies.
-    const armed = own ? goalOn || loopOn : goalOn || loopOn || Boolean(objective);
+    const armed = goal?.objectiveSavePending !== true && (own ? goalOn || loopOn : goalOn || loopOn || Boolean(objective));
     const running = armed && hasKey && !blocked;
     // Which instruction would actually drive this chat, which is not the same question as
     // which switch is on. A chat that runs only because it carries a goal, with the standing
     // switch off, is driven as a Goal and may therefore stop. This mirrors goalDrivingMode()
     // in src/main/goal.ts exactly, and it is what the task editor below is labelled from — a
     // sheet that named the mode differently from the app would be worse than naming none.
-    const driving = loopOn ? 'loop' : 'goal';
+    const retrySave = !fresh && !blocked && goal?.objectiveSavePending === true;
+    const driving = retrySave ? mode : loopOn ? 'loop' : 'goal';
     // The slider's position: the one word for everything above. Off is a real position and not
     // merely "neither switch", which is why `armed` and not `enabled` decides it.
     const position = blocked ? 'off' : !armed ? 'off' : loopOn ? 'loop' : 'goal';
@@ -8103,7 +8106,7 @@
          * open editor is the one way a save could otherwise reach past an Off and switch the
          * chat back on behind the slider that had just turned it off.
          */
-        savable: fresh || position !== 'off',
+        savable: fresh || position !== 'off' || retrySave,
         /** Shown instead of the links once a goal exists, so it can be read without opening it. */
         summary: objective ? clampLine(objective, 120) : '',
         /** The mode this chat is being driven in right now, so the editor saves into it. */
@@ -8139,9 +8142,9 @@
                   : t('content_task_add', 'add task'),
                 // Off is not a mode this task could be saved into, so it is not offered as one.
                 // Picking Goal or Loop first is the same order the slider reads in.
-                disabled: position === 'off',
+                disabled: position === 'off' && !retrySave,
                 hint:
-                  position === 'off'
+                  position === 'off' && !retrySave
                     ? t('content_task_pick_mode_first', 'Pick Goal or Loop above first — Off writes nothing.')
                     : objective
                       ? t(
@@ -8650,6 +8653,8 @@
     ) {
       return;
     }
+    const forId = conversationId, forEpoch = epoch;
+    const current = () => alive && epoch === forEpoch && conversationId === forId;
     menuBusy = true;
     renderMenu();
     try {
@@ -8657,8 +8662,8 @@
         type: 'settings_set',
         ...(conversationId ? { conversationId } : {}),
         [key]: on
-      });
-      if (reply && reply.ok === true && reply.data) {
+      }, current);
+      if (current() && reply && reply.ok === true && reply.data) {
         context = readContext(reply.data.context) || context;
         if (reply.data.goal) goalConfig = { ...(goalConfig || {}), ...reply.data.goal };
       }
@@ -8680,10 +8685,13 @@
    * makes Off mean off here rather than deferring to the task still saved beside it.
    */
   async function setMode(next, now) {
-    if (menuBusy || next === now) return;
+    const stoppingPending = next === 'off' && (objectiveBusy || goalConfig?.objectiveSavePending === true);
+    if (menuBusy || (next === now && !stoppingPending)) return;
     if (next === 'goal') return void setSetting('goal', true);
     if (next === 'loop') return void setSetting('loop', true);
-    return void setSetting(now === 'loop' ? 'loop' : 'goal', false);
+    const stop = setSetting(now === 'loop' ? 'loop' : 'goal', false);
+    if (stoppingPending && objectiveBusy) objectiveStopTask = stop;
+    return void stop;
   }
 
   function menuView() {
@@ -8760,9 +8768,11 @@
    */
   async function saveObjective(text, mode) {
     if (objectiveBusy) return;
+    const saveEpoch = epoch;
     const which = mode === 'loop' ? 'loop' : 'goal';
     const goal = String(text || '').trim();
     objectiveBusy = true;
+    objectiveStopTask = null;
     objectiveError = '';
     renderMenu();
     try {
@@ -8786,21 +8796,40 @@
         await openWithObjective(goal, which);
         return;
       }
-      const reply = await ask({ type: 'goal_objective', conversationId: where.id, text: goal, mode: which });
+      const current = () => alive && epoch === saveEpoch && conversationId === where.id && CLF_DOM.conversationId() === where.id;
+      const reply = await ask({ type: 'goal_objective', conversationId: where.id, text: goal, mode: which }, current);
+      if (!current()) return;
       if (!reply || reply.ok !== true) {
         objectiveError = replyError(reply) || t('content_app_did_not_answer_lower', 'the app did not answer');
+        expediteActivityPull(); // repaint the accepted mode after a failed/superseded save
         return;
       }
       const stored = reply.data && typeof reply.data.objective === 'string' ? reply.data.objective : goal;
+      if (!objectiveStopTask && goalConfig?.objectiveSavePending) {
+        await pullActivity();
+        if (!current() || (!objectiveStopTask && (goalConfig?.objectiveSavePending || goalConfig?.objective !== stored ||
+            goalConfig?.mode !== reply.data?.mode || (goalConfig?.configuredEnabled ?? goalConfig?.enabled) !== reply.data?.enabled))) {
+          expediteActivityPull();
+          return;
+        }
+      }
+      if (objectiveStopTask) {
+        // A first Off could reach the app before this Save began; reassert only within this visit.
+        await objectiveStopTask;
+        if (!current()) return;
+        await ask({ type: 'settings_set', conversationId: where.id, [which]: false }, current);
+        expediteActivityPull();
+        return;
+      }
       // The switch the app just pinned, taken from its answer rather than assumed from the
       // button: what the sheet draws is what was actually written down.
       // Pinning the mode is this chat answering for itself, so the sheet stops reading the saved
       // task as the thing that speaks for it — which is what makes a clear here land on Off.
       const switched =
         reply.data && typeof reply.data.mode === 'string' && typeof reply.data.enabled === 'boolean'
-          ? { enabled: reply.data.enabled, mode: reply.data.mode, own: true }
+          ? { enabled: reply.data.enabled, configuredEnabled: reply.data.enabled, mode: reply.data.mode, own: true }
           : null;
-      goalConfig = { ...(goalConfig || {}), ...(switched || {}), objective: stored };
+      goalConfig = { ...(goalConfig || {}), ...(switched || {}), objective: stored, objectiveSavePending: false };
       menuEditing = false;
       menuDraft = '';
       if (!stored) return;
@@ -8824,10 +8853,12 @@
         }
       }
     } finally {
-      objectiveBusy = false;
-      renderMenu();
-      renderControl();
-      injectStage();
+      if (epoch === saveEpoch) {
+        objectiveBusy = false;
+        renderMenu();
+        renderControl();
+        injectStage();
+      }
     }
   }
 

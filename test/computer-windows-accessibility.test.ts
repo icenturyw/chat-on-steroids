@@ -177,6 +177,10 @@ try {
   }) }
   $editor = Find-UiElements @{ id = $id; query = 'editor'; maxResults = 1 }
   if (!$written.ok -or $editor.document_text -notmatch '^Native readback') { throw 'UIA Value write did not reach the editor' }
+  $verification = Handle-Request @{ op = 'read_window_value'; id = $id; app = $nativeWindow.app; query = 'editor' }
+  if (-not $verification.identity -or $verification.row.automation_id -ne 'editor' -or $verification.value -ne 'Native readback') {
+    throw ('Native Edit verification missing or incorrect: ' + ($verification | ConvertTo-Json -Compress))
+  }
   $result = Act 'invoke' 'toggle'
   if ($result.ok -ne $false -or $result.error_code -ne 'UI_ACTION_UNSUPPORTED' -or $result.completed_count -ne 0) { throw 'unsupported action did not reject without effects' }
   $result = Act 'disabled' 'invoke'

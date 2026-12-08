@@ -442,7 +442,7 @@ still checks live policy. Schema visibility is never the security boundary.
 | Surface | Advertised operations under current eligibility |
 | --- | --- |
 | Core — `chat-on-steroids-core` | `read`, `view_image`, `find` when command execution is off, `apply_patch`, `exec_command`/`write_stdin`, `ask_user_to_run`/`user_request_status`, `update_plan`, `agents`, `session_finish`, code-mode `exec`. |
-| Desktop — `chat-on-steroids-desktop` | All Chromium extension hosts: `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_navigate`, `browser_action`, `browser_evaluate`. Windows additionally exposes 13 Window2 operations, clipboard and `exec` with `sky`; macOS adds `observe`/`computer`. Surface `exec` composes browser tools too. |
+| Desktop — `chat-on-steroids-desktop` | All Chromium extension hosts: `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_navigate`, `browser_action`, `browser_evaluate`. Windows additionally exposes 14 Window2 operations, clipboard and `exec` with `sky`; macOS adds `observe`/`computer`. Surface `exec` composes browser tools too. |
 | Plugins — `chat-on-steroids-plugins` | Enabled external tools with their upstream names and schemas, plus code-mode `exec` when that composition name is available. |
 
 `read` needs read/browse/metadata as appropriate; images need read; patch checks each hunk's
@@ -3163,7 +3163,7 @@ DOM refs belong to a page/frame observation. Real and SPA navigation invalidate 
 refs and screenshot coordinates. Isolated-world traversal covers open shadow roots and explicit
 iframe selection; MAIN-world evaluation supports async expressions. Cross-origin iframe input
 uses that frame's debugger widget after checking parent geometry/obstruction. Viewport screenshot
-coordinates require the exact image id and unchanged viewport; full-page images are inspection
+coordinates in a viewport or clipped viewport screenshot require the exact image id and unchanged viewport; full-page images are inspection
 only. Native mouse position and clipboard are untouched. Results report dispatch acceptance,
 not proof the website completed an action.
 Snapshots retain independently actionable descendants and visible body text of named containers,
@@ -6882,7 +6882,7 @@ wider access in a settings import.
 
 `computer/index.ts` owns native actions, capture frames/accessibility refs, batching and
 postconditions. Registrars own live capability checks. Windows `windows-api.ts` implements the
-13 Window2 methods: `list_windows`, `get_window`, `list_apps`, `launch_app`, `get_window_state`,
+14 Window2 methods: `list_windows`, `get_window`, `list_apps`, `launch_app`, `get_window_state`, `verify_state`,
 `click`, `press_key`, `type_text`, `scroll`, `set_value`, `drag`, `perform_secondary_action`,
 `activate_window`. The old `observe`/`computer` wrapper is macOS-only. Windows observation state
 is bounded per exact caller or permitted request ID, contains no pixels/text, and input consumes
@@ -6984,7 +6984,7 @@ uses one left-click UIA Invoke, Toggle or SelectionItem action. Missing patterns
 unsupported button/count requests return `BACKGROUND_UNAVAILABLE` before any physical
 click or helper activation. Legacy index clicks retain their physical fallback.
 Read a fresh tree to verify the result. Toggle and expand/collapse states are read
-from the provider's cached UIA properties when available. An accepted invocation alone
+from the provider's cached UIA properties when available. The same observation exposes structured elements with native roles, names, automation IDs and current tokens. A filtered unique non-password Edit can expose a bounded value. Read-only `verify_state` samples the same window and exact Edit identity for a stable expected value and never issues action tokens. An accepted invocation alone
 does not establish its application effect.
 App enumeration joins installed and running apps only by exact native AUMID or executable path,
 including their windows and observed running status. Launch accepts a Shell app ID or explicit

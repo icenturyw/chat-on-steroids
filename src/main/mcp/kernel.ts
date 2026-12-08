@@ -863,7 +863,7 @@ async function dispatchTracked(
   // before the shared blocked/superseded checks rather than guessing from selection.
   // Observation and its dependent input must resolve the same caller before either
   // handler runs. Recording a late identity cannot recover a discarded anonymous frame.
-  const desktopContext = surface === 'desktop' && (name === 'get_window_state' ||
+  const desktopContext = surface === 'desktop' && (name === 'get_window_state' || name === 'verify_state' ||
     (WINDOWS_COMPUTER_STATE_INPUT_METHODS as readonly string[]).includes(name));
   // Identity and the finish hold share one ingress deadline; late proof must not
   // add another complete hold interval to an already waiting provider request.

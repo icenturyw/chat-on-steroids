@@ -1,7 +1,7 @@
 /** Windows Window2 interface over the existing native capture/input owner. */
 import { z } from 'zod';
 import { WINDOWS_COMPUTER_METHODS } from '../../shared/windows-computer.js';
-import { act, ComputerError, getWindowState, listDesktopApps, listWindows, type Action, type Screenshot, type UiActionName, type WindowInfo } from './index.js';
+import { act, ComputerError, getWindowState, listDesktopApps, listWindows, readWindowValue, type Action, type Screenshot, type UiActionName, type WindowInfo } from './index.js';
 
 const windowSchema = z.object({ app: z.string().min(1), id: z.number().int().positive(), title: z.string().optional() });
 const point = { x: z.number().finite(), y: z.number().finite() };
@@ -17,6 +17,8 @@ export const WINDOWS_API_SCHEMAS = {
   list_apps: z.object({}),
   launch_app: z.object({ app: z.string().min(1).max(32768) }),
   get_window_state: z.object({ window: windowSchema, include_screenshot: z.boolean().optional(), include_text: z.boolean().optional(), query: z.string().max(256).optional(), role: z.string().max(100).optional(), max_elements: z.number().int().min(1).max(100).optional() }),
+  verify_state: z.object({ window: windowSchema, role: z.literal('Edit'), query: z.string().trim().min(1).max(256), expected_value: z.string().max(4096),
+    stable_samples: z.number().int().min(1).max(5).default(2), timeout_ms: z.number().int().min(0).max(10000).default(5000) }).strict(),
   click: z.object({ window: windowSchema, ...elementSelector, click_count: z.number().int().min(1).max(3).optional(), mouse_button: z.enum(['left', 'right', 'middle', 'l', 'r', 'm']).optional(), screenshotId, x: point.x.optional(), y: point.y.optional() }),
   press_key: z.object({ window: windowSchema, key: z.string().min(1).max(200) }),
   type_text: z.object({ window: windowSchema, text: z.string().max(100000) }),
@@ -28,15 +30,20 @@ export const WINDOWS_API_SCHEMAS = {
 } as const;
 export const WINDOWS_API_METHODS = WINDOWS_COMPUTER_METHODS;
 export type WindowsWindow = z.infer<typeof windowSchema> & { state?: WindowInfo['state'] };
+interface WindowsElement {
+  role: string; name: string; automation_id: string; enabled: boolean; offscreen: boolean;
+  actions: UiActionName[]; element_token?: string; value?: string;
+}
 export interface WindowsWindowState {
   window: WindowsWindow;
   focused: boolean | null;
-  accessibility: null | { tree: string; truncated: boolean | null; document_text?: string; focused_element?: string; selected_elements?: string[]; selected_text?: string; selection_unavailable?: true };
+  accessibility: null | { tree: string; elements?: WindowsElement[]; truncated: boolean | null; document_text?: string; focused_element?: string; selected_elements?: string[]; selected_text?: string; selection_unavailable?: true };
   accessibility_error?: { code: string; message: string };
   screenshot_error?: { code: string; message: string };
   screenshots: Array<{ id: string; url: string; width: number; height: number; originX: number; originY: number; zIndex: number }>;
 }
 export interface WindowsComputerBackend {
+  readWindowValue?: typeof readWindowValue;
   act: typeof act;
   getWindowState: typeof getWindowState;
   listDesktopApps: typeof listDesktopApps;
@@ -66,7 +73,7 @@ export function parseWindowsKeyChord(key: string): string[] {
 }
 
 /** Create once per caller principal. Cached state contains no image bytes or UI text. */
-export function createWindowsComputerApi(backend: WindowsComputerBackend = { act, getWindowState, listDesktopApps, listWindows }) {
+export function createWindowsComputerApi(backend: WindowsComputerBackend = { act, getWindowState, listDesktopApps, listWindows, readWindowValue }) {
   // Pending observations occupy the same bounded map. Replacing an entry fences late results.
   const states = new Map<number, { state?: State }>();
   const parse = <K extends keyof typeof WINDOWS_API_SCHEMAS>(method: K, input: unknown): z.infer<(typeof WINDOWS_API_SCHEMAS)[K]> => WINDOWS_API_SCHEMAS[method].parse(input ?? {}) as z.infer<(typeof WINDOWS_API_SCHEMAS)[K]>;
@@ -133,6 +140,46 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
     async launch_app(input: unknown): Promise<void> {
       const args = parse('launch_app', input); await mutate(undefined, { type: 'launch_app', app: args.app });
     },
+    async verify_state(input: unknown) {
+      const args = parse('verify_state', input);
+      const controller = new AbortController();
+      // Zero requests one observation, still bounded if a provider hangs. An overdue
+      // in-flight read has no input authority and cannot mint or evict element tokens.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<null>(resolve => {
+        timer = setTimeout(() => { controller.abort(); resolve(null); }, args.timeout_ms || 10000);
+      });
+      let stable = 0;
+      let identity: string | undefined;
+      let status: 'satisfied' | 'unsatisfied' | 'unknown' = 'unknown';
+      let element: Pick<WindowsElement, 'role' | 'name' | 'automation_id'> | undefined;
+      let window: WindowsWindow = args.window;
+      try {
+        do {
+          const sample = await Promise.race([backend.readWindowValue?.(args.window, args.query, controller.signal) ?? Promise.resolve(null), timeout]);
+          if (controller.signal.aborted) break;
+          if (sample && sample.window.id === args.window.id && publicWindow(sample.window).app === args.window.app) {
+            window = publicWindow(sample.window);
+            element = sample.element;
+            if (identity !== sample.identity) stable = 0;
+            identity = sample.identity;
+            stable = sample.value === args.expected_value ? stable + 1 : 0;
+            status = stable >= args.stable_samples ? 'satisfied' : stable === 0 ? 'unsatisfied' : 'unknown';
+            if (status === 'satisfied') break;
+          } else {
+            stable = 0; status = 'unknown'; element = undefined;
+          }
+          if (!args.timeout_ms) break;
+          await Promise.race([new Promise(resolve => setTimeout(resolve, 150)), timeout]);
+        } while (!controller.signal.aborted);
+      } catch (error) {
+        if (!(error instanceof ComputerError)) throw error;
+        status = 'unknown'; stable = 0; element = undefined;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      return { window, status, stable_samples: stable, ...(element ? { element } : {}) };
+    },
     async get_window_state(input: unknown): Promise<WindowsWindowState> {
       const args = parse('get_window_state', input);
       const includeScreenshot = args.include_screenshot !== false;
@@ -180,6 +227,11 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
       const accessibility = !includeUi || result.uiUnavailable ? null : {
         truncated: result.uiTruncated ?? null,
         tree: lines.join('\n'),
+        elements: elements.map((e, i) => ({
+          name: e.name, role: e.role, automation_id: e.automationId, enabled: e.enabled, offscreen: e.offscreen,
+          actions: e.actions ?? [], ...(state.refs[i]?.ref ? { element_token: e.ref } : {}),
+          ...(e.value === undefined ? {} : { value: e.value })
+        })),
         ...(result.accessibility?.documentText === undefined ? {} : { document_text: result.accessibility.documentText }),
         ...(focusedIndex < 0 ? {} : { focused_element: lines[focusedIndex] }),
         ...(selected.length ? { selected_elements: selected } : {}),

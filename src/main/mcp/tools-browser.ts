@@ -20,6 +20,10 @@ const ref = z.string().max(100);
 const target = { tabId, pageId };
 const point = { x: z.number().finite().min(0).max(10000).optional(), y: z.number().finite().min(0).max(10000).optional(), screenshotId: z.string().max(100).optional() };
 const bounded = z.number().int().min(1).max(200);
+const screenshotClip = z.object({
+  x: z.number().finite().min(0).max(100000), y: z.number().finite().min(0).max(100000),
+  width: z.number().finite().min(1).max(100000), height: z.number().finite().min(1).max(100000)
+}).strict();
 
 const declarations: Record<BrowserTool, { description: string; inputSchema: z.ZodType }> = {
   browser_tabs: {
@@ -33,8 +37,9 @@ const declarations: Record<BrowserTool, { description: string; inputSchema: z.Zo
     inputSchema: z.object({ tabId, frameId: z.string().max(100).optional(), mode: z.enum(['auto','inspect']).default('auto'), format: z.enum(['text','dom']).default('text'), selector: z.string().min(1).max(1000).optional(), filter: z.string().max(200).optional(), maxNodes: z.number().int().min(1).max(1000).default(300), maxChars: z.number().int().min(100).max(24000).default(16000) }).strict()
   },
   browser_screenshot: {
-    description: 'Capture an owned browser tab in the background as a native image. Returns pageId/screenshotId and exact image coordinate scale. fullPage captures the document; ordinary input coordinates require a viewport screenshot. Does not activate Chrome.',
-    inputSchema: z.object({ tabId, fullPage: z.boolean().default(false) }).strict()
+    description: 'Capture an owned browser tab in the background. Optional clip selects a rectangle in visible viewport CSS pixels, trimmed at the right and bottom edges. The returned clip is its actual CSS rectangle; width/height and browser_action x/y are image pixels. scale and scaleY are image pixels per CSS pixel. Use the returned screenshotId. fullPage is inspection-only.',
+    inputSchema: z.object({ tabId, fullPage: z.boolean().default(false), clip: screenshotClip.optional() }).strict()
+      .refine(v => !v.fullPage || !v.clip, { path: ['clip'], message: 'clip requires a viewport screenshot' })
   },
   browser_navigate: {
     description: 'Navigate an owned tab to an HTTP(S) URL, back, forward, or reload without foreground activation. Invalidates old page refs. Returns navigation acceptance; snapshot again to verify the loaded page.',
@@ -109,6 +114,16 @@ export function registerBrowserTools(reg: SurfaceRegistrar): void {
         };
         const result = await browserControl.execute(tool, args, owner, exact?.conversationId ?? caller?.conversationId ?? null, allowed);
         if (result.error) return fail(result.error);
+        if (tool === 'browser_screenshot' && args.clip) {
+          // Older extensions ignore clip and return an ordinary viewport image.
+          const requested = screenshotClip.parse(args.clip);
+          const value = result.value as { clip?: typeof requested } | undefined;
+          const clip = value?.clip;
+          if (!result.image || !clip || clip.x !== requested.x || clip.y !== requested.y ||
+              !(clip.width > 0 && clip.width <= requested.width && clip.height > 0 && clip.height <= requested.height)) {
+            return fail('BROWSER_CLIP_UNAVAILABLE: reload the updated companion extension and capture this region again.');
+          }
+        }
         if (tool === 'browser_network' && result.value && typeof result.value === 'object') {
           const value = result.value as Record<string, unknown>;
           const stream = value.stream;

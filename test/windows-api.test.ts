@@ -16,15 +16,16 @@ function fixture() {
     getWindowState: vi.fn(async () => result),
     listWindows: vi.fn(async () => ({ windows: [nativeWindow], screen: shot.region })),
     listDesktopApps: vi.fn(async () => ({ apps: [{ id: window.app, displayName: 'Fixture', windows: [nativeWindow] }], truncated: false })),
-    act: vi.fn(async () => ({ cursor: null, clipboard: [], completedCount: 1, routes: ['sendinput' as const] }))
+    act: vi.fn(async () => ({ cursor: null, clipboard: [], completedCount: 1, routes: ['sendinput' as const] })),
+    readWindowValue: vi.fn(async () => ({ window: nativeWindow, element: { role: 'Edit', name: 'File name', automation_id: 'file-name' }, value: 'Document', identity: 'fixture' }))
   };
   return { backend, result, api: createWindowsComputerApi(backend) };
 }
 
 describe('Windows Window2 interface', () => {
-  it('exposes exactly the thirteen methods and defaults to image-only state', async () => {
+  it('exposes exactly the fourteen methods and defaults to image-only state', async () => {
     const { api, backend } = fixture();
-    expect(WINDOWS_API_METHODS).toHaveLength(13);
+    expect(WINDOWS_API_METHODS).toHaveLength(14);
     expect(await api.list_windows()).toEqual([{ ...window, state: 'open' }]);
     const state = await api.get_window_state({ window });
     expect(backend.getWindowState).toHaveBeenLastCalledWith(expect.objectContaining({ includeScreenshot: true, includeUi: false }));
@@ -32,6 +33,13 @@ describe('Windows Window2 interface', () => {
     expect(state.window).toMatchObject({ state: 'open' });
     expect(state.screenshots[0]).toEqual({ id: 'frame-1', url: 'data:image/png;base64,AA==', width: 300, height: 225, originX: 100, originY: 200, zIndex: 0 });
     await expect(api.get_window_state({ window, include_screenshot: false, include_text: false })).rejects.toThrow('At least one');
+  });
+
+  it('verifies one exact edit value with stable samples without minting an action ref', async () => {
+    const { api, backend } = fixture();
+    const result = await api.verify_state({ window, role: 'Edit', query: 'file-name', expected_value: 'Document', stable_samples: 2, timeout_ms: 1000 });
+    expect(result).toMatchObject({ status: 'satisfied', stable_samples: 2, element: { role: 'Edit', automation_id: 'file-name' } });
+    expect(backend.readWindowValue).toHaveBeenCalled();
   });
   it('routes popup image coordinates to the exact frame and consumes state', async () => {
     const { api, backend } = fixture();

@@ -13,7 +13,7 @@ composes that connector's own tools.
 | Connector | Purpose | Possible tools |
 | --- | --- | --- |
 | **Chat On Steroids Core** | Approved files, patches, terminal, generated images, task plans, workers | `read`, `view_image`, `find`, `apply_patch`, `save_image`, `exec_command`, `write_stdin`, `ask_user_to_run`, `user_request_status`, `update_plan`, `agents`, `session_finish`, `exec` |
-| **Chat On Steroids Desktop** | Browser tabs through the companion (all platforms); screen, windows, mouse/keyboard and clipboard (Windows/macOS); opt-in GNOME Wayland read-only display screenshots (Linux) | `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_navigate`, `browser_action`, `browser_evaluate`, `browser_console`, `browser_network`; Windows: `list_windows`, `get_window`, `list_apps`, `get_window_state`, `launch_app`, `click`, `press_key`, `type_text`, `scroll`, `set_value`, `drag`, `perform_secondary_action`, `activate_window`, `read_clipboard`, `write_clipboard`; macOS: `observe`, `computer`; Linux opt-in: `linux_observe` (screenshot only); `exec` |
+| **Chat On Steroids Desktop** | Browser tabs through the companion (all platforms); screen, windows, mouse/keyboard and clipboard (Windows/macOS); opt-in GNOME Wayland read-only display screenshots (Linux) | `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_navigate`, `browser_action`, `browser_evaluate`, `browser_console`, `browser_network`; Windows: `list_windows`, `get_window`, `list_apps`, `get_window_state`, `verify_state`, `launch_app`, `click`, `press_key`, `type_text`, `scroll`, `set_value`, `drag`, `perform_secondary_action`, `activate_window`, `read_clipboard`, `write_clipboard`; macOS: `observe`, `computer`; Linux opt-in: `linux_observe` (screenshot only); `exec` |
 | **Chat On Steroids Plugins** | External MCP tools the user enabled in Settings | Each enabled tool under its own schema, plus `exec` |
 
 Core is the main connector everywhere; Desktop and Plugins are optional.
@@ -226,6 +226,8 @@ Linux does not advertise or execute these schemas. Windows publishes one tool pe
 `activate_window` act; `read_clipboard` and `write_clipboard` follow the clipboard permissions.
 macOS publishes `observe` and `computer`, described below.
 
+Browser screenshots accept a viewport CSS rectangle in `clip: {x,y,width,height}`. The response includes the applied rectangle and the horizontal and vertical pixel scales, `scale` and `scaleY`. Send input in returned image pixels with its screenshot ID. Capture again after scrolling or changing the viewport.
+
 On Windows, call `get_window_state({window, include_text:true, include_screenshot:false})`
 and copy the intended control's `element_token` from the tree. Pass it to
 `click({window, element_token})` for a background left click. The helper uses the
@@ -240,6 +242,8 @@ to verify the effect. For example, a checkbox that supports Toggle reports
 `[expand=Expanded]` after expansion. Providers can also report intermediate states.
 If Windows cannot supply a readable text selection, the tree reports
 `selection_unavailable: true`. The document text and control states can still be read.
+
+Use `accessibility.elements` to read native roles, names, automation IDs, supported actions and current tokens. A complete, filtered observation of one non-password Edit may include its value. Call `verify_state({window, role:"Edit", query, expected_value, stable_samples:2})` with its full name or automation ID to check two consecutive samples on that control. The result reports `satisfied`, `unsatisfied` or `unknown`. Ambiguous, inaccessible and incomplete observations cannot prove a match.
 
 ### `linux_observe` (read-only screenshots and semantic observation, Linux)
 

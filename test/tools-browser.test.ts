@@ -148,4 +148,18 @@ describe('Desktop browser invocation boundary',()=>{
     expect(JSON.stringify(result.structuredContent)).not.toContain(data);
     expect(state.image).toHaveBeenCalledWith(Buffer.from('fixture bytes'));
   });
+  it('requires an explicit cropped reply, including from a companion that ignores clip',async()=>{
+    const reg=registrar(), schema=reg.tools.get('browser_screenshot')!.schema;
+    const clip={x:40,y:10,width:120,height:50};
+    for(const args of [{clip,fullPage:true},{clip:{...clip,x:-1}},{clip:{...clip,height:0}}])
+      expect(schema.safeParse({tabId,...args}).success).toBe(false);
+    const image={mimeType:'image/jpeg',data:'Zm9v'};
+    state.execute.mockResolvedValue({value:{width:1200,height:800},image});
+    const ignored=await reg.call('browser_screenshot',{tabId,clip});
+    expect(ignored.isError).toBe(true);
+    expect(ignored.content).toHaveLength(1);
+    expect(ignored.content[0].text).toContain('BROWSER_CLIP_UNAVAILABLE');
+    state.execute.mockResolvedValue({value:{clip:{...clip,width:100},width:200,height:100,scale:2,scaleY:2},image});
+    expect((await reg.call('browser_screenshot',{tabId,clip})).content[1].type).toBe('image');
+  });
 });

@@ -882,6 +882,7 @@ function Find-UiElements($request) {
   $textPriority = 0
   $browserDocument = $script:Uia.ClassName($root) -eq 'BrowserRootView'
   $depthLimited = $false
+  $walkIncomplete = $false
   try {
     # ControlView avoids the enormous raw Chromium implementation tree. TreeWalker lets the
     # limit bound traversal work as well as output; FindAll(Descendants) materialised the full
@@ -914,6 +915,7 @@ function Find-UiElements($request) {
         $control = [System.Windows.Automation.ControlType]::LookupById($controlId).ProgrammaticName -replace '^ControlType\.', ''
         $matches = (-not $query -or $name.ToLowerInvariant().Contains($query) -or $automationId.ToLowerInvariant().Contains($query))
         $matches = $matches -and (-not $role -or $control.ToLowerInvariant().Contains($role))
+        if ($request.verify) { $matches = $control -eq $role -and ($name -eq $query -or $automationId -eq $query) }
         if ($matches) {
           $r = $script:Uia.Call('Element',$element,'get_CachedBoundingRectangle')
           $hasBounds = $r.right -gt $r.left -and $r.bottom -gt $r.top
@@ -922,7 +924,7 @@ function Find-UiElements($request) {
           # UIA Invoke/Toggle/Select/Scroll can work without a drawable rectangle,
           # for example in minimized windows or virtualized lists. Retain their
           # exact semantic identity; zero bounds never authorize a physical click.
-          if ($hasBounds -or $availableActions.Count -gt 0) {
+          if ($request.verify -or $hasBounds -or $availableActions.Count -gt 0) {
             $runtimeKey = Ui-RuntimeKey $element
             $entry = @{
               runtimeKey = $runtimeKey
@@ -950,7 +952,8 @@ function Find-UiElements($request) {
             # Select within this traversal, then read just one provider. Browser
             # toolbar editors precede the page and must never become document_text.
             # Native editors remain useful when no Document provider is observed.
-            $priority = if (-not $hasBounds -or $script:Uia.Cached($element,[System.Windows.Automation.AutomationElement]::IsPasswordProperty.Id)) { 0 }
+            $password = $script:Uia.Cached($element,[System.Windows.Automation.AutomationElement]::IsPasswordProperty.Id)
+            $priority = if ($request.verify -or -not $hasBounds -or $null -eq $password -or [bool]$password) { 0 }
               elseif ($control -eq 'Document') { 3 }
               elseif ($browserDocument) { 0 }
               elseif ($entry.focused) { 2 }
@@ -967,13 +970,13 @@ function Find-UiElements($request) {
             }
           }
         }
-      } catch { }
+      } catch { $walkIncomplete = $true }
 
       $sibling = $null
-      try { $sibling = $script:Uia.NextCached($element, $cache) } catch { }
+      try { $sibling = $script:Uia.NextCached($element, $cache) } catch { $walkIncomplete = $true }
       if ($null -ne $sibling) { $stack.Push(@{ element = $sibling; depth = $depth }) }
       $child = $null
-      if ($depth -lt 64) { try { $child = $script:Uia.FirstCached($element, $cache) } catch { } } else { $depthLimited = $true }
+      if ($depth -lt 64) { try { $child = $script:Uia.FirstCached($element, $cache) } catch { $walkIncomplete = $true } } else { $depthLimited = $true }
       if ($null -ne $child) {
         $element = $child
         $depth += 1
@@ -987,6 +990,27 @@ function Find-UiElements($request) {
     }
   } catch {
     throw "UIA_FAILED: $($_.Exception.Message)"
+  }
+  $truncated = ($null -ne $element -or $stack.Count -gt 0 -or $depthLimited -or $walkIncomplete)
+  # GetText has a native size limit. Only expose a complete value from one explicitly
+  # queried Edit; never read every field in the window or a password/unknown provider.
+  if (-not $truncated -and $query -and $role -eq 'edit' -and $found.Count -eq 1 -and $found[0].role -eq 'Edit') {
+    try {
+      $edit = $handles[0]
+      $password = $script:Uia.Cached($edit,[System.Windows.Automation.AutomationElement]::IsPasswordProperty.Id)
+      if ($null -ne $password -and -not [bool]$password) {
+        $pattern = $script:Uia.Pattern($edit,[System.Windows.Automation.TextPattern]::Pattern.Id)
+        if ($null -ne $pattern) {
+          $range = $script:Uia.Call('TextPattern',$pattern,'get_DocumentRange')
+          $value = $script:Uia.Call('TextRange',$range,'GetText',4097)
+          if ($value -is [string] -and $value.Length -le 4096) { $found[0].value = $value }
+        }
+      }
+    } catch { }
+  }
+  if ($request.verify) {
+    # Verification never creates/evicts an action snapshot. Its IDs remain inside main.
+    return @{ elements = @($found); truncated = $truncated; rootKey = (Ui-RuntimeKey $root) }
   }
   if ($null -ne $textPattern) {
     $budget = 8000
@@ -1015,7 +1039,7 @@ function Find-UiElements($request) {
     snapshotId = $snapshotId
     elements = @($found)
     visited = $visited
-    truncated = ($null -ne $element -or $stack.Count -gt 0 -or $depthLimited)
+    truncated = $truncated
     document_text = $documentText
     selected_text = $selectedText
     selection_unavailable = $selectionUnavailable
@@ -1171,6 +1195,21 @@ function Handle-Request($request) {
       $foreground = [Clf]::ForegroundId()
       $result.window = Get-WindowRow $foreground
       $result.screen = $screen.virtual
+    }
+    'read_window_value' {
+      $id = [int64]$request.id
+      $before = Get-WindowRow $id
+      if ($null -eq $before -or $before.app -cne $request.app) { return $result }
+      $ui = Find-UiElements @{ id = $id; role = 'Edit'; query = $request.query; verify = $true; maxResults = 2 }
+      $after = Get-WindowRow $id
+      if ($null -eq $after -or $after.app -cne $before.app -or $after.processId -ne $before.processId) { return $result }
+      if ($ui.truncated -or $ui.elements.Count -ne 1 -or -not $ui.rootKey -or $ui.rootKey -ne (Ui-RuntimeKey (Get-UiRoot $id))) { return $result }
+      $row = $ui.elements[0]
+      if (-not $row.runtimeKey -or -not $row.enabled -or $row.offscreen -or -not $row.ContainsKey('value')) { return $result }
+      $result.window = $after
+      $result.row = @{ role = $row.role; name = $row.name; automation_id = $row.automationId }
+      $result.value = $row.value
+      $result.identity = "$($after.processId):$($ui.rootKey):$($row.runtimeKey)"
     }
     'find_ui' {
       $ui = Find-UiElements $request

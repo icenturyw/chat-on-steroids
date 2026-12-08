@@ -13,6 +13,10 @@ or mirrored authority. This permits a focused subsystem rewrite, not an unrelate
 overwrite somebody else's work. Read the current diff of every file you will edit. Re-read
 changed lines before applying an older patch. Document the work and its actual validation.
 
+For upstream updates, start with the [integration register](docs/upstream-integrations.md).
+Check each listed source from its recorded revision, merge applicable changes, then record
+the reviewed revision, local commit and validation there for the next update.
+
 **Reading order:** §§1–3 product/identities/evidence; §4 owners; §§5–18 feature contracts;
 §19 debugging/tests; §§20–22 shipping, known gaps and completion.
 

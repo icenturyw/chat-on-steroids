@@ -16,6 +16,7 @@ Start with **[Setup and reference](setup.md)**. It covers installing, connecting
 ## For contributors
 
 - [Contributing](../CONTRIBUTING.md) and the [architecture notes](../AGENTS.md)
+- [融合来源与上游更新流程](upstream-integrations.md) — repositories to check, revisions reviewed and where their changes belong
 - [Recovery inventory](recovery-inventory.md): every way a stuck chat is brought back, in one place
 - [ChatGPT turn signals](chatgpt-turn-signals.md) and [usage attribution](usage-model-attribution.md)
 - [Linux desktop design](linux-desktop-design.md) and its [live acceptance notes](linux-desktop-gtk-live-acceptance.md)

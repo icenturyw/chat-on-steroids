@@ -60,6 +60,14 @@ import {
   MAX_COMMAND_ALLOWLIST_RULE_CHARS,
   validateCommandAllowlistRule
 } from '../shared/command-allowlist.js';
+import {
+  DEFAULT_GEMINI_BRIDGE,
+  GEMINI_BRIDGE_CONNECTION_MODES,
+  MAX_GEMINI_BRIDGE_TIMEOUT_SECONDS,
+  MIN_GEMINI_BRIDGE_TIMEOUT_SECONDS,
+  clampGeminiConcurrency,
+  normalizeGeminiBridgeHost
+} from '../shared/gemini-bridge.js';
 
 export const browserBridgePortSchema = z.union([z.literal('auto'), z.literal(BROWSER_BRIDGE_PORTS)]);
 
@@ -698,7 +706,33 @@ const configSchema = z.object({
     })
     .optional()
     .default({ ...DEFAULT_PROJECTS })
-    .catch({ ...DEFAULT_PROJECTS })
+    .catch({ ...DEFAULT_PROJECTS }),
+  // Optional standalone GemLatch bridge. Disabled by default; malformed fields repair safely
+  // and non-loopback hosts are clamped to 127.0.0.1.
+  geminiBridge: z
+    .object({
+      enabled: z.boolean().optional().default(DEFAULT_GEMINI_BRIDGE.enabled).catch(DEFAULT_GEMINI_BRIDGE.enabled),
+      executablePath: z.string().max(4096).optional().default(DEFAULT_GEMINI_BRIDGE.executablePath).catch(DEFAULT_GEMINI_BRIDGE.executablePath),
+      connectionMode: z.enum(GEMINI_BRIDGE_CONNECTION_MODES).optional().default(DEFAULT_GEMINI_BRIDGE.connectionMode).catch(DEFAULT_GEMINI_BRIDGE.connectionMode),
+      host: z.string().max(64).optional().default(DEFAULT_GEMINI_BRIDGE.host).transform((value) => normalizeGeminiBridgeHost(value)).catch(DEFAULT_GEMINI_BRIDGE.host),
+      port: z.number().int().min(1024).max(65535).optional().default(DEFAULT_GEMINI_BRIDGE.port).catch(DEFAULT_GEMINI_BRIDGE.port),
+      cdpPort: z.number().int().min(1024).max(65535).optional().default(DEFAULT_GEMINI_BRIDGE.cdpPort).catch(DEFAULT_GEMINI_BRIDGE.cdpPort),
+      mention: z.string().max(128).optional().default(DEFAULT_GEMINI_BRIDGE.mention).transform((v) => v.trim().replace(/^@+/, '') || DEFAULT_GEMINI_BRIDGE.mention).catch(DEFAULT_GEMINI_BRIDGE.mention),
+      defaultWorkspace: z.string().max(4096).optional().default(DEFAULT_GEMINI_BRIDGE.defaultWorkspace).catch(DEFAULT_GEMINI_BRIDGE.defaultWorkspace),
+      defaultTimeoutSeconds: z.number().int().min(MIN_GEMINI_BRIDGE_TIMEOUT_SECONDS).max(MAX_GEMINI_BRIDGE_TIMEOUT_SECONDS).optional().default(DEFAULT_GEMINI_BRIDGE.defaultTimeoutSeconds).catch(DEFAULT_GEMINI_BRIDGE.defaultTimeoutSeconds),
+      defaultReadOnly: z.boolean().optional().default(DEFAULT_GEMINI_BRIDGE.defaultReadOnly).catch(DEFAULT_GEMINI_BRIDGE.defaultReadOnly),
+      autoReview: z.boolean().optional().default(DEFAULT_GEMINI_BRIDGE.autoReview).catch(DEFAULT_GEMINI_BRIDGE.autoReview),
+      autoVerify: z.boolean().optional().default(DEFAULT_GEMINI_BRIDGE.autoVerify).catch(DEFAULT_GEMINI_BRIDGE.autoVerify),
+      maxConcurrentTasks: z.number().int().min(1).max(8).optional().default(DEFAULT_GEMINI_BRIDGE.maxConcurrentTasks).transform((v) => clampGeminiConcurrency(v)).catch(DEFAULT_GEMINI_BRIDGE.maxConcurrentTasks),
+      allowlistPath: z.string().max(4096).optional().default(DEFAULT_GEMINI_BRIDGE.allowlistPath).catch(DEFAULT_GEMINI_BRIDGE.allowlistPath),
+      keyFilePath: z.string().max(4096).optional().default(DEFAULT_GEMINI_BRIDGE.keyFilePath).catch(DEFAULT_GEMINI_BRIDGE.keyFilePath),
+      uiMode: z.string().max(64).optional().default(DEFAULT_GEMINI_BRIDGE.uiMode).transform((v) => v.trim()).catch(DEFAULT_GEMINI_BRIDGE.uiMode),
+      webModel: z.string().max(160).optional().default(DEFAULT_GEMINI_BRIDGE.webModel).transform((v) => v.trim()).catch(DEFAULT_GEMINI_BRIDGE.webModel),
+      useWorktreeForWrite: z.boolean().optional().default(DEFAULT_GEMINI_BRIDGE.useWorktreeForWrite).catch(DEFAULT_GEMINI_BRIDGE.useWorktreeForWrite)
+    })
+    .optional()
+    .default({ ...DEFAULT_GEMINI_BRIDGE })
+    .catch({ ...DEFAULT_GEMINI_BRIDGE })
 });
 
 /**
@@ -743,7 +777,8 @@ export function defaultConfig(platform: NodeJS.Platform = process.platform, rele
     goal: { ...DEFAULT_GOAL },
     mcp: { ...DEFAULT_MCP },
     controlApi: { ...DEFAULT_CONTROL_API },
-    projects: { ...DEFAULT_PROJECTS }
+    projects: { ...DEFAULT_PROJECTS },
+    geminiBridge: { ...DEFAULT_GEMINI_BRIDGE }
   };
 }
 
@@ -765,7 +800,8 @@ function conservativeRecoveryConfig(): Config {
     ui: { ...defaultConfig().ui, autoContinue: false, autoRefreshPlugins: false, chatBrowser: 'chrome' },
     // A config file that could not be trusted is not consent to have a second model typing
     // into the user's chat, whatever the unreadable file said.
-    goal: { ...DEFAULT_GOAL }
+    goal: { ...DEFAULT_GOAL },
+    geminiBridge: { ...DEFAULT_GEMINI_BRIDGE }
   };
 }
 

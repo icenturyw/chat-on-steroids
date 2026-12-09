@@ -5,6 +5,8 @@ import { WINDOWS_COMPUTER_READ_METHODS, WINDOWS_COMPUTER_INPUT_METHODS } from '.
 import { BROWSER_READ_TOOLS, BROWSER_WRITE_TOOLS } from './browser-control.js';
 import type { CommandAllowlistSettings } from './command-allowlist.js';
 export type { CommandAllowlistSettings } from './command-allowlist.js';
+import type { GeminiBridgeSettings } from './gemini-bridge.js';
+export type { GeminiBridgeSettings } from './gemini-bridge.js';
 /** Types shared between the main process and the renderer. No runtime logic here. */
 
 /**
@@ -523,6 +525,7 @@ export interface Config {
   mcp: McpSettings;
   controlApi: ControlApiSettings;
   projects: ProjectsSettings;
+  geminiBridge?: GeminiBridgeSettings;
 }
 
 export type ConnectionState =

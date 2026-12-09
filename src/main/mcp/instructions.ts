@@ -184,6 +184,13 @@ function coreInstructions(ctx: ToolContext, platform: NodeJS.Platform, skills: s
     '',
     'Use session_finish only when the user prompt explicitly requests it, with any model. Follow that prompt’s finish timing after implementation; complete newly delivered work. It is not a plan/progress update or a way to collect queued tasks. Workers use agents action=finish instead.'
   );
+  if (config.geminiBridge?.enabled) lines.push(
+    '',
+    '# Gemini Bridge',
+    'Gemini Bridge tools (`gemini_status`, `gemini_delegate`, `gemini_task_status`, `gemini_task_result`, `gemini_cancel`, `gemini_review`) connect this workspace to Gemini via the local GemLatch service (single active task at a time; queued sequentially).',
+    'Supported collaboration modes: `gpt_lead_gemini_exec` (GPT plans, Gemini implements in isolated worktree, local diff/tests verify), `gpt_dev_gemini_review` (GPT edits, Gemini runs independent read-only review via `gemini_review`), `dual_parallel_analysis` (independent read-only analysis), and `gemini_subtask` (scoped unit tests, docs or refactors).',
+    'Default delegation mode is `readonly`. Never write concurrently to the same working tree from GPT and Gemini; use isolated Git worktrees for concurrent edits and verify results from real diffs and test exit codes rather than self-reported summaries.'
+  );
   if (desktop && (caps.screen || caps.control || caps.clipboardRead || caps.clipboardWrite)) lines.push(
     '',
     `Native screen, window, mouse, keyboard and clipboard tools are in "${surfaceDefinition('desktop').connectorName}". If needed but unavailable, name that connector.`

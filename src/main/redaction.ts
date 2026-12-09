@@ -19,8 +19,14 @@ const SECRET_SHAPES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/g, 'Bearer [redacted]'],
   // A password inside a URL: scheme://user:secret@host.
   [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, '$1[redacted]@'],
-  // The secret path segment of one of this app's MCP endpoints.
-  [/(\/mcp\/[a-z0-9-]+\/)[A-Za-z0-9_-]{20,}/g, '$1[redacted]']
+  // The secret path segment of one of this app's MCP endpoints, or GemLatch's /mcp/<43-char-key>.
+  [/(\/mcp\/[a-z0-9-]+\/)[A-Za-z0-9_-]{20,}/g, '$1[redacted]'],
+  [/(\/mcp\/)[A-Za-z0-9_-]{32,}/g, '$1[redacted]'],
+  // HTTP Cookie headers and Google session cookies must never appear in logs or reports.
+  [/\b((?:Set-)?Cookie:\s*)[^\r\n]+/gi, '$1[redacted]'],
+  [/\b((?:__Secure-1PSID|__Secure-3PSID|__Secure-1PSIDTS|__Secure-3PSIDTS|SAPISID|APISID|HSID|SSID|SIDCC)\s*=\s*)[^;\s"'\r\n]+/g, '$1[redacted]'],
+  // Explicit KEY/TOKEN/SECRET/PASSWORD/COOKIE env or config assignments.
+  [/\b([A-Z][A-Z0-9_]*(?:API_KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|PASSWORD|PASSWD|COOKIE))\s*([=:])\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s,;"'\r\n]{6,})/g, '$1$2[redacted]']
 ];
 
 /**

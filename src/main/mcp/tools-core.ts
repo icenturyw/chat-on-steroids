@@ -1,6 +1,7 @@
 import { toolDeclaration } from './tool-declarations.js';
 import { registerPlanTool } from './plan-tool.js';
 import { registerUserRequestTools } from './user-request-tools.js';
+import { registerGeminiBridgeTools } from '../gemini/tools.js';
 import { goalWorkerChat, imageExportCapable } from '../bridge.js';
 import { exportImage, ImageExportError } from '../image-export.js';
 import { awaitRequestCorrelation } from '../session/correlation.js';
@@ -1232,6 +1233,11 @@ export function registerCoreTools(reg: SurfaceRegistrar, client: 'chatgpt' | 'ge
   // Kept registered once offered (ToolContext.exposedUserRequests); the handler refuses while off.
   if (ctx.exposedUserRequests ?? ((exposedCaps.command || (ctx.readOnly && getConfig().capabilities.command)) && reg.sessionToolsExposed)) {
     registerUserRequestTools(reg);
+  }
+
+  // Optional Gemini Bridge (GemLatch) tools: off by default and never exposed to Gemini itself.
+  if (!gemini && getConfig().geminiBridge?.enabled === true) {
+    registerGeminiBridgeTools(reg);
   }
 
   // ------------------------------------------------------- plan and finish

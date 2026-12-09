@@ -1,0 +1,49 @@
+{
+  "_comment": "Example `geminiBridge` configuration section for Chat On Steroids config.json. Do not overwrite your existing config.json wholesale; merge only the `geminiBridge` block or configure via Settings -> Gemini Bridge.",
+  "rtx4070_primary_node": {
+    "connectorSuffix": "4070",
+    "geminiBridge": {
+      "enabled": true,
+      "executablePath": "D:\\code\\others\\gemlatch-runtime\\bin\\gemlatch.exe",
+      "connectionMode": "managed_process",
+      "host": "127.0.0.1",
+      "port": 3006,
+      "cdpPort": 9222,
+      "mention": "gemlatch",
+      "defaultWorkspace": "D:\\code\\others\\gemlatch-runtime\\test-workspace",
+      "defaultTimeoutSeconds": 600,
+      "defaultReadOnly": true,
+      "autoReview": false,
+      "autoVerify": true,
+      "maxConcurrentTasks": 1,
+      "allowlistPath": "D:\\code\\others\\gemlatch-runtime\\config\\allowlist.toml",
+      "keyFilePath": "D:\\code\\others\\gemlatch-runtime\\runtime\\secret.key",
+      "uiMode": "",
+      "webModel": "",
+      "useWorktreeForWrite": true
+    }
+  },
+  "lenovo_secondary_node_v1": {
+    "connectorSuffix": "Lenovo",
+    "geminiBridge": {
+      "enabled": false,
+      "executablePath": "",
+      "connectionMode": "managed_process",
+      "host": "127.0.0.1",
+      "port": 3006,
+      "cdpPort": 9222,
+      "mention": "gemlatch",
+      "defaultWorkspace": "",
+      "defaultTimeoutSeconds": 600,
+      "defaultReadOnly": true,
+      "autoReview": false,
+      "autoVerify": true,
+      "maxConcurrentTasks": 1,
+      "allowlistPath": "",
+      "keyFilePath": "",
+      "uiMode": "",
+      "webModel": "",
+      "useWorktreeForWrite": true
+    }
+  }
+}

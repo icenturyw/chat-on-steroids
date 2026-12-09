@@ -7,6 +7,7 @@ import { forgetSurfaceTokens } from './mcp/persistent-paths.js';
 import { firefoxAddonUrl } from '../shared/firefox-addon.js';
 import { approvalCardView, requestApprovalAnswer } from './approval-wait.js';
 import { registerDictationIpc } from './dictation.js';
+import { registerGeminiBridgeIpc } from './gemini-ipc.js';
 import { CONNECTOR_SUFFIX_MAX, CONNECTOR_SUFFIX_PATTERN } from '../shared/connector-names.js';
 import { setStopNoticeTranslations } from './stuck-notice.js';
 import { dialogLabel, mainText, setMainTextTranslations } from './main-texts.js';
@@ -873,6 +874,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   registerWorkspaceTerminalIpc(getWindow);
   registerAgentOutputIpc(getWindow);
   registerDictationIpc(getWindow);
+  registerGeminiBridgeIpc(getWindow);
   // The renderer owns the live draft references; the outbox owns admitted input.
   // Look up the latest draft references at prune time, including after a native picker or SFTP wait.
   const draftAttachments = new WeakMap<IpcMainInvokeEvent['sender'], Set<string>>();

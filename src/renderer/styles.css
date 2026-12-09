@@ -5765,3 +5765,22 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
   vertical-align: middle;
 }
 .sidebar-brand .app-badge { margin-left: -4px; }
+
+/* Gemini Bridge settings & status panel */
+.gemini-bridge-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.gemini-bridge-inline input[type='number'] { width: 88px; }
+.gemini-bridge-actions-row { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 10px; }
+.gemini-bridge-status-grid { display: grid; gap: 6px; padding: 12px 16px; border-top: 1px solid var(--line); font-size: calc(12.5px * var(--text-scale, 1)); color: var(--soft); }
+.gemini-bridge-status-grid b { color: var(--ink); font-weight: 600; }
+.gemini-bridge-feedback { margin-top: 4px; color: var(--ink); }
+.gemini-bridge-feedback.is-warn { color: var(--red); }
+.gemini-bridge-subblock { padding: 10px 16px 14px; border-top: 1px solid var(--line); }
+.gemini-bridge-subblock h3 { margin: 0 0 8px; font-size: calc(12px * var(--text-scale, 1)); font-weight: 600; color: var(--soft); text-transform: uppercase; letter-spacing: 0.04em; }
+.gemini-bridge-tasks-list { display: grid; gap: 8px; max-height: 240px; overflow-y: auto; }
+.gemini-bridge-empty { color: var(--faint); font-size: calc(12px * var(--text-scale, 1)); }
+.gemini-bridge-task-row { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); display: grid; gap: 4px; }
+.gemini-bridge-task-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: calc(12px * var(--text-scale, 1)); }
+.gemini-bridge-task-meta { color: var(--faint); font-variant-numeric: tabular-nums; }
+.gemini-bridge-task-preview { color: var(--soft); font-size: calc(12px * var(--text-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gemini-bridge-task-actions { display: flex; gap: 6px; margin-top: 4px; }
+.gemini-bridge-log-preview { margin: 0; padding: 10px; max-height: 160px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--page); font-family: var(--mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }

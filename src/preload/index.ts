@@ -6,6 +6,7 @@ import type { DictationEvent } from '../shared/dictation.js';
 import type { ChatModelCatalog } from '../shared/chat-models.js';
 import type { GoalModel } from '../shared/goal-reasoning.js';
 import type { TaskProgress } from '../shared/task-progress.js';
+import type { GeminiBridgeSettings, GeminiBridgeStatus, GeminiTaskRecord } from '../shared/gemini-bridge.js';
 import type { BrowserPreferences } from '../shared/browser-preferences.js';
 import type { SessionControlsView } from '../main/bridge.js';
 import type { InputAttachment } from '../shared/input.js';
@@ -551,6 +552,26 @@ const api = {
     const wrapped = (_event: unknown, state: SwarmState): void => listener(state);
     ipcRenderer.on('swarm:changed', wrapped);
     return () => ipcRenderer.removeListener('swarm:changed', wrapped);
+  },
+  geminiGetConfig: () => call<GeminiBridgeSettings>('gemini:getConfig'),
+  geminiSaveConfig: (patch: Partial<GeminiBridgeSettings>) =>
+    call<{ config: GeminiBridgeSettings; status: GeminiBridgeStatus }>('gemini:saveConfig', patch),
+  geminiStatus: (opts?: { runDoctor?: boolean }) => call<GeminiBridgeStatus>('gemini:status', opts),
+  geminiTasks: (opts?: { limit?: number }) => call<GeminiTaskRecord[]>('gemini:tasks', opts),
+  geminiServiceStart: () => call<{ started: boolean; detail: string; status: GeminiBridgeStatus }>('gemini:serviceStart'),
+  geminiServiceStop: () => call<{ stopped: boolean; status: GeminiBridgeStatus }>('gemini:serviceStop'),
+  geminiServiceRestart: () => call<{ started: boolean; detail: string; status: GeminiBridgeStatus }>('gemini:serviceRestart'),
+  geminiTestConnection: () => call<GeminiBridgeStatus>('gemini:testConnection'),
+  geminiCancelTask: (taskId: string) => call<{ record: GeminiTaskRecord }>('gemini:cancelTask', { taskId }),
+  geminiOpenLogs: () => call<{ ok: boolean; error: string | null; path: string }>('gemini:openLogs'),
+  geminiOpenReports: (opts?: { taskId?: string }) =>
+    call<{ ok: boolean; error: string | null; path: string }>('gemini:openReports', opts),
+  geminiPickExecutable: () => call<{ canceled: boolean; path: string | null }>('gemini:pickExecutable'),
+  geminiReadLogTail: () => call<{ lines: string[]; path: string }>('gemini:readLogTail'),
+  onGeminiChanged: (listener: () => void): (() => void) => {
+    const wrapped = (): void => listener();
+    ipcRenderer.on('gemini:changed', wrapped);
+    return () => ipcRenderer.removeListener('gemini:changed', wrapped);
   }
 };
 

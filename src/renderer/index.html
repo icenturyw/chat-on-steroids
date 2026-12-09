@@ -291,6 +291,46 @@
                 <div class="setting setting-text-field"><label class="setting-text" for="sendCheckUrl"><b>Check automatic sends</b><em>Ask a program on this computer before the app sends a message by itself. Empty: off.</em><em>It receives the full message text. If it says no or doesn't answer, the message waits.</em><em class="is-warn" id="sendCheckUrlError" role="alert" hidden>Use an http address on this computer with a port, such as http://127.0.0.1:8080/check.</em></label><div class="setting-text-control"><input id="sendCheckUrl" type="text" inputmode="url" maxlength="300" spellcheck="false" autocomplete="off" translate="no" placeholder="http://127.0.0.1:8080/check" aria-describedby="sendCheckUrlError" /></div></div>
               </div>
             </section>
+            <section class="appearance-section" id="geminiBridgeSection">
+              <header class="settings-section-head"><div><h2>Gemini Bridge (GemLatch)</h2><p>Optional multi-model collaboration via standalone local GemLatch service. Disabled by default.</p></div></header>
+              <div class="settings-surface pane appearance-settings-card">
+                <label class="setting"><span class="setting-text"><b>Enable Gemini Bridge</b><em>Expose gemini_* collaboration tools on Core and connect to local GemLatch.</em></span><input id="geminiBridgeEnabled" type="checkbox" /></label>
+                <div class="setting setting-text-field"><label class="setting-text" for="geminiBridgeExecutablePath"><b>GemLatch executable path</b><em>Path to standalone gemlatch.exe (official release binary).</em></label><div class="setting-text-control gemini-bridge-inline"><input id="geminiBridgeExecutablePath" type="text" maxlength="4096" spellcheck="false" autocomplete="off" translate="no" placeholder="D:\code\others\gemlatch-runtime\bin\gemlatch.exe" /><button class="btn" id="geminiBridgeBrowseExe" type="button">Browse</button></div></div>
+                <label class="setting"><span class="setting-text"><b>Connection mode</b><em>Managed process starts/stops GemLatch locally; external HTTP connects to an existing loopback service.</em></span><select id="geminiBridgeConnectionMode"><option value="managed_process">Managed local process</option><option value="external_http">External loopback HTTP</option></select></label>
+                <div class="setting"><span class="setting-text"><b>Loopback address &amp; ports</b><em>Strictly restricted to 127.0.0.1 or localhost.</em></span><div class="gemini-bridge-inline"><select id="geminiBridgeHost" aria-label="GemLatch host"><option value="127.0.0.1">127.0.0.1</option><option value="localhost">localhost</option></select><input id="geminiBridgePort" type="number" min="1024" max="65535" value="3006" aria-label="GemLatch port" /><input id="geminiBridgeCdpPort" type="number" min="1024" max="65535" value="9222" aria-label="Chrome CDP port" /></div></div>
+                <div class="setting setting-text-field"><label class="setting-text" for="geminiBridgeMention"><b>Gemini Web app name</b><em>Registered Custom MCP App name in Gemini Developer Mode (without @).</em></label><div class="setting-text-control"><input id="geminiBridgeMention" type="text" maxlength="128" spellcheck="false" autocomplete="off" translate="no" placeholder="gemlatch" /></div></div>
+                <div class="setting setting-text-field"><label class="setting-text" for="geminiBridgeDefaultWorkspace"><b>Default workspace</b><em>Must reside inside an approved Chat On Steroids folder.</em></label><div class="setting-text-control"><input id="geminiBridgeDefaultWorkspace" type="text" maxlength="4096" spellcheck="false" autocomplete="off" translate="no" placeholder="D:\path\to\approved\project" /></div></div>
+                <div class="setting"><label class="setting-text" for="geminiBridgeTimeoutSeconds"><b>Default timeout (seconds)</b><em>Bounded between 30 and 3600 seconds.</em></label><input id="geminiBridgeTimeoutSeconds" type="number" min="30" max="3600" value="600" /></div>
+                <label class="setting"><span class="setting-text"><b>Default read-only mode</b><em>New delegated tasks default to isolated read-only analysis unless write mode is explicitly requested.</em></span><input id="geminiBridgeDefaultReadOnly" type="checkbox" checked /></label>
+                <label class="setting"><span class="setting-text"><b>Automatic cross-review</b><em>Run an independent read-only Gemini review session after write tasks.</em></span><input id="geminiBridgeAutoReview" type="checkbox" /></label>
+                <label class="setting"><span class="setting-text"><b>Automatic local verification</b><em>Verify write tasks locally using real Git diff and authorized test exit codes.</em></span><input id="geminiBridgeAutoVerify" type="checkbox" checked /></label>
+                <label class="setting"><span class="setting-text"><b>Isolate write tasks in Git worktree</b><em>Prevents GPT and Gemini from writing concurrently to the same working tree.</em></span><input id="geminiBridgeUseWorktree" type="checkbox" checked /></label>
+                <div class="setting"><label class="setting-text" for="geminiBridgeMaxConcurrent"><b>Max concurrent tasks</b><em>Capped at 1 by GemLatch’s single-active-task bus; additional tasks queue sequentially.</em></label><input id="geminiBridgeMaxConcurrent" type="number" min="1" max="1" value="1" readonly /></div>
+                <div class="setting gemini-bridge-actions-row">
+                  <button class="btn primary" id="geminiBridgeSave" type="button"><i class="ico ph ph-check" aria-hidden="true"></i>Save</button>
+                  <button class="btn" id="geminiBridgeStart" type="button"><i class="ico ph ph-play" aria-hidden="true"></i>Start</button>
+                  <button class="btn" id="geminiBridgeStop" type="button"><i class="ico ph ph-stop-circle" aria-hidden="true"></i>Stop</button>
+                  <button class="btn" id="geminiBridgeRestart" type="button"><i class="ico ph ph-arrow-clockwise" aria-hidden="true"></i>Restart</button>
+                  <button class="btn" id="geminiBridgeTest" type="button"><i class="ico ph ph-plug" aria-hidden="true"></i>Test connection</button>
+                  <button class="btn" id="geminiBridgeOpenLogs" type="button"><i class="ico ph ph-file-text" aria-hidden="true"></i>Open logs</button>
+                  <button class="btn" id="geminiBridgeOpenReports" type="button"><i class="ico ph ph-folder" aria-hidden="true"></i>Open reports</button>
+                </div>
+                <div class="gemini-bridge-status-grid">
+                  <div><b>GemLatch service:</b> <span id="geminiBridgeServiceStatus">Stopped</span></div>
+                  <div><b>Gemini connection:</b> <span id="geminiBridgeConnectionStatus">Unknown</span></div>
+                  <div><b>Active task:</b> <span id="geminiBridgeActiveTask">Idle</span></div>
+                  <div id="geminiBridgeFeedback" class="gemini-bridge-feedback" role="status" hidden></div>
+                </div>
+                <div class="gemini-bridge-subblock">
+                  <h3>Recent tasks</h3>
+                  <div id="geminiBridgeTasksList" class="gemini-bridge-tasks-list"></div>
+                </div>
+                <div class="gemini-bridge-subblock">
+                  <h3>Service log tail (redacted)</h3>
+                  <pre id="geminiBridgeLogPreview" class="gemini-bridge-log-preview"></pre>
+                </div>
+              </div>
+            </section>
           </div>
         </section>
 

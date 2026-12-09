@@ -65,6 +65,7 @@ import { requiresApprovedFilesystemRoot } from '../shared/capabilities.js';
 import { DEFAULT_CLOUDFLARE_LOCAL_PORT } from '../shared/cloudflare.js';
 import type { AppState, Capability, ChatBrowser, Config, LogEntry, SurfaceStatus } from '../shared/types.js';
 import { opensInCosBrowser } from '../shared/cos-browser-sites.js';
+import { initGeminiBridgePanel } from './gemini-bridge.js';
 import {
   browserExtensionRequired,
   isNewer,
@@ -3379,4 +3380,5 @@ void (async () => {
   paintFeedEmpty();
   const swarm = await run(api.getSwarm());
   if (swarm) paintAgentFilter(swarm);
+  initGeminiBridgePanel();
 })();

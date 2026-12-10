@@ -2289,6 +2289,9 @@ late file cannot attach to a later draft, while ordinary edits and parallel impo
 
 Bridge chunks are bounded to 512 KiB and require the exact pre-send claimed input and attachment
 membership. Native upload completion and final provider submission are separate checks.
+During upload, the extension reports which condition invalidated the draft. A fixed diagnostic
+code identifies trusted interaction, revocation of the target, a replaced or missing editor,
+or changed text.
 Explicit image injection freezes `attachmentDelivery: tool` plus normalized `toolImages` in
 the same outbox row, preserving authored attachment IDs for idempotent retries. Staging owns
 the bounded original reads; `input-images.ts` fully decodes at most 12 MiB/30 million pixels
@@ -7167,18 +7170,22 @@ lifetime: launch Electron, wait for it to exit, then remove the directory. Inter
 leftovers are ignored, not scanned or pruned.
 The terminal screenshot and result JSON keep their usual artifact paths.
 
-Pull-request CI (`ci.yml`, since 2026-10-31) runs the same checks in parallel jobs rather than
-`verify:ci` per OS (release builds still run `verify:ci`): one Linux job for privacy and the
-typecheck; the notices check (it reads each OS's own optional native packages) in each OS's first shard; the unit tests in shards (`vitest run --shard=i/n`: Windows 3, macOS 2, Linux 2; macOS
-stays at two because the account runs at most five macOS jobs at once); `computer`/`mcp-shutdown`
-and the live plugin suites only in each OS's first shard; the UI checks in two shards on macOS (four
-macOS jobs per pull request in all) and three on Windows
-(`VERIFY_UI_SHARD=i/n` in `verify-ui.mjs`). Shards are balanced by measured seconds, not file count:
+Pull-request CI (`ci.yml`, since 2026-10-31) distributes verification across parallel jobs. One
+Linux job runs privacy and type checks. The first shard on each OS checks notices against that
+OS's optional native packages. Unit tests use `vitest run --shard=i/n` with three shards on
+Windows and two each on macOS and Linux. The first shard per OS also runs `computer`,
+`mcp-shutdown` and the live plugin suites. UI checks use `VERIFY_UI_SHARD=i/n` with two shards
+on macOS and three on Windows. The two macOS test shards and two macOS UI shards stay under
+the account's five-job macOS limit. Measured runtimes determine shard weights.
 `test/weighted-sequencer.ts` (Vitest's sequencer; it also runs the longest files first) and
 `verify-ui.mjs` share `scripts/shard-plan.mjs`, reading `test/test-weights.json` and
 `scripts/ui-check-weights.json`. A file or check missing from them weighs the median, so new files
 run normally; refresh both with `node scripts/update-ci-weights.mjs [run id]` when the suite's shape
 changes a lot. The pre-push hook typechecks (about two seconds) after the privacy check.
+Release CI (`release.yml`) takes its verification matrix from `scripts/release-targets.mjs`
+and completes verification before packaging. Intel macOS runs three weighted test shards.
+The first shard per target runs the standalone checks and the native suites that need exclusive
+access. Unit tests retry once on most runners and twice on Windows and Intel macOS.
 The fail-first workflow selects Windows for changed `test/windows-*` and `test/computer*`
 suites through `scripts/pr-fail-first.mjs`; other changes keep the Linux runner. The selected
 job still runs changed tests against base code: platform-skipped native tests are not proof.

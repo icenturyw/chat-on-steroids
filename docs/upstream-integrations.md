@@ -4,11 +4,11 @@
 
 ## 每次更新都检查的来源
 
-以下核查位置记录于 2026-12-10。
+官方主线和本项目 fork 核查于 2026-12-15，其余来源保留 2026-12-10 的核查位置。
 
 | 来源 | 跟踪什么 | 上次核查 | 本地落点与采用结果 |
 | --- | --- | --- | --- |
-| Chat On Steroids 官方主线 | Git 远端 `upstream/main`，检查自上次合并以来的完整提交范围 | [`7546c4337`](https://github.com/totec448-spec/chat-on-steroids/commit/7546c4337409f1f174e1ee95056b78eceb87b009) | 本地合并 `a23d868d5`，纳入 2.1.59、附件上传拒绝诊断、发布验证分片及 tunnel-client 0.0.22。 |
+| Chat On Steroids 官方主线 | Git 远端 `upstream/main`，检查自上次合并以来的完整提交范围 | [`585729543`](https://github.com/totec448-spec/chat-on-steroids/commit/585729543e6f5efe936bc7ccebd8040108507369) | `feature/gemini-bridge` 合并 `c6ef1b706`，包含 2.1.60 及后续四项修复。保留多浏览器并行查询和裁剪截图，加入实例校验。`3fbca6c1c` 精简工具说明，保留原有发现响应大小上限。 |
 | 本项目的 GitHub fork | Git 远端 `origin/main`，检查其他工作区已推送的提交 | [`9369126ab`](https://github.com/icenturyw/chat-on-steroids/commit/9369126ab4f9cc1881f66bbc72ac88c3f6a0e0a8) | 增量已在同步前的本地 `main`，包括 Gemini Web MCP 合并 `a23dcecde` 和 Windows 工具发现验证 `9369126ab`。 |
 | Cua Driver（Antigravity 可使用的桌面控制驱动） | `trycua/cua` 的 `libs/cua-driver/` 和 `cua-driver-rs-v*` 标签，重点看 Windows UI Automation、浏览器截图和动作结果核验 | [主线 `7e9c031ab`](https://github.com/trycua/cua/commit/7e9c031abb47f67e11844e32c46c4ccd46f6afc9) · [驱动 0.74.6](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.74.6) | 已有窗口与控件绑定（`b64604b38`）、编辑值读回及裁剪图内点击（`c89e9c663`）。新版选择区写入、滚动及组合键修复针对 Cua 的 Windows 后台输入路由。本地的 `type_text` 和坐标滚动走前台输入，按现有路径处理。窗口令牌绑定仍按[本地设计](computer-use-overhaul-plan.md#cua-driver)执行。 |
 | OpenAI Codex | `openai/codex` 中与本地 [Codex 工具实现](../src/main/codex/) 对应的终端、补丁、文件操作，以及计划工具和编码指令 | [主线 `b47747ab4`](https://github.com/openai/codex/commit/b47747ab4c08969e66dfbdb6ba31efb91cd54dfe) | 本地已校验拦截补丁的工作目录，PowerShell 可通过显式 `shell` 指定。进程输出与文件句柄的改动对应 Codex 的 exec-server 协议，计划整理改动位于 TUI。本地终端写入时机仍沿用 `4f483a2c8`，见[归属说明](licenses/codex/README.md)。 |
@@ -40,3 +40,5 @@
 **同日 Gemini 分支合并验证。** 合并提交 `a23dcecde` 包含远端功能分支的两笔提交。合并后的类型检查和生产构建通过。补齐 Windows 工具清单中的 `verify_state` 后，桌面、浏览器、Gemini 和工具清单专项复测共 110 项通过。另有 5 项 Windows 交互终端测试未收到预期的子进程输出，在合并前的 `4f483a2c8` 上独立复现。
 
 **2026-12-10 验证记录。** 在独立工作树合并官方主线新增的 17 笔提交。类型检查、生产构建、第三方声明校验、724 项专项测试及新版说明的 Electron 检查通过。全量 `npm run verify` 仍在历史作者邮箱检查处停止，命中上次已记录的 `9e27c0faf` 和 `03acfbaad`。
+
+**2026-12-15 验证记录。** 在独立工作树合并官方主线新增的 247 笔提交，确认 `origin/main` 无待合入提交。恢复工具中心未提交改动后，按新版日志扫描接口传入会话日志路径，此适配随工具中心保留在工作区。使用锁定依赖及 Electron 45.7.0 完成类型检查、生产构建和第三方声明校验。30 个测试文件首次运行有 3 项失败，修复工具清单大小和工具记录读取后，复测覆盖失败项的 5 个文件通过。另有 11 个浏览器和时间线等测试文件通过。合计 2,497 项通过，6 项跳过。历史邮箱检查仍命中上述两笔提交。主工作区运行中的 Electron 占用文件，未完成该目录的依赖同步。

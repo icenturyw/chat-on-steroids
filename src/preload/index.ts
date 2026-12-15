@@ -438,7 +438,7 @@ const api = {
     call<{ ok: true; did: 'queued' | 'retrying' } | { ok: false; code: 'no-chat' | 'history-limit' | 'nothing-waiting' | 'changed' | 'not-sent' | 'not-started' }>('sessions:pickupNow', { id, ...shown }),
   setSessionAutomation: (id: string, automation: SessionControlsView['automation'], afterTurn?: boolean) => call<SessionControlsView>('sessions:automation', { id, automation, afterTurn }),
   setSessionObjective: (id: string, text: string, mode: 'goal' | 'loop') => call<SessionControlsView>('sessions:objective', { id, text, mode }),
-  compactSession: (id: string) => call<SessionControlsView>('sessions:compact', { id }),
+  compactSession: (id: string, focus?: string) => call<SessionControlsView>('sessions:compact', focus ? { id, focus } : { id }),
   resumeFromHandoff: (id: string, handoffId: string) => call<SessionControlsView>('sessions:resumeFromHandoff', { id, handoffId }),
   cancelSessionCompaction: (id: string) => call<SessionControlsView>('sessions:cancelCompaction', { id }),
   draftTaskPlan: (text: string, backend: 'api' | 'chatgpt', requestId?: string) => call<string[]>('sessions:plan', { text, backend, requestId }),
@@ -479,7 +479,7 @@ const api = {
     call<string[]>('sessions:trust', { id, expectedConversationId, trusted }),
   deleteSession: (id: string) => call<boolean>('sessions:delete', { id }),
   /** Chats matching every word of `query`, by title first, then by what was said in them. */
-  searchSessions: (query: string) => call<SessionSearchReply>('sessions:search', { query }),
+  searchSessions: (query: string, primeOnly?: boolean) => call<SessionSearchReply>('sessions:search', primeOnly ? { query, primeOnly } : { query }),
   locateSearchMatch: (id: string, query: string) => call<SessionSearchLocation | null>('sessions:locate-match', { id, query }),
   locateMessage: (id: string, messageId: string) => call<SessionSearchLocation | null>('sessions:locate-message', { id, messageId }),
   listBookmarks: (id: string) => call<SessionBookmark[]>('sessions:bookmarks', { id }),

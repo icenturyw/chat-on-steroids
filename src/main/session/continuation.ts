@@ -52,11 +52,13 @@
 
 import { randomBytes } from 'node:crypto';
 import { isProModel } from '../../shared/chat-models.js';
+import { MAX_COMPACT_FOCUS_CHARS } from '../../shared/handoff.js';
 import { continuationMarkerOf, isReasoningEffort, type Handoff, type ReasoningEffort } from '../../shared/session.js';
 import { logInfo, logWarn } from '../logger.js';
 import {
   PRIME_ID,
   agentForOwnedConversation,
+  primeOwnershipFence,
   beginPrimeTransfer,
   cancelPrimeTransfer,
   commitPrimeTransfer,
@@ -64,8 +66,8 @@ import {
   thawPrimeTransfer
 } from '../agents.js';
 import { clearChatWorkspace, moveChatWorkspace, workspaceForChat } from '../workspace.js';
-import { clearGoalObjective, clearGoalSwitch, goalObjectiveFor, goalSwitchFor, moveGoalObjective, moveGoalSwitch, retireGoalDraftsFor } from '../goal.js';
-import { writeDurableNow, writeDurableSoon } from '../durable.js';
+import { clearGoalObjective, clearGoalSwitch, goalObjectiveFor, goalObjectiveSavePending, goalSwitchFor, moveGoalObjective, moveGoalSwitch, moveInterruptedGoalForResumeNow, retireGoalDraftsFor, retireMovedGoalFence } from '../goal.js';
+import { writeDurableNow, writeDurableSnapshotSoon } from '../durable.js';
 import { handoffContinuationId, handoffMatchesContinuation, prepareHandoff, resumeBootstrapMatches } from './handoff.js';
 import { ensureHandoffRecorded, recordHandoff, recordNote, rebindConversation } from './recorder.js';
 import { endResumeClaim, noteResumeClaim, noteResumeDispatch, resetResumeGate } from './resume-gate.js';
@@ -197,6 +199,12 @@ export function normalizeProjectId(value: unknown): string | null {
   return /^g-p-[0-9a-f]{32}$/.test(candidate) ? candidate : null;
 }
 
+export function normalizeCompactionFocus(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, MAX_COMPACT_FOCUS_CHARS) : null;
+}
+
 type RequestedModel = { model: string; reasoningEffort: ReasoningEffort | null };
 
 function requestedModel(value: unknown): RequestedModel | null {
@@ -264,6 +272,8 @@ interface Continuation {
    * restarted -- and by then the tab that knew the Project may be gone.
    */
   project: string | null;
+  /** Optional one-off focus instruction supplied for this compaction (`/compact <focus>`). */
+  focus: string | null;
   sourceSend: ContinuationSendCheckpoint;
   destinationSend: ContinuationDestinationCheckpoint;
   error: string | null;
@@ -273,6 +283,9 @@ interface Continuation {
 const byToken = new Map<string, Continuation>();
 const openingBySession = new Map<string, Promise<ContinuationView>>();
 const commitLocks = new Map<string, { to: string; promise: Promise<ContinuationCommitResult> }>();
+// A successful projection is independent of which Goal rows were moved. Retain
+// that fact for this live transaction even if its completion WAL write fails.
+const acceptedProjections = new WeakSet<Continuation>();
 const checkpointLocks = new Map<string, Promise<unknown>>();
 export const CONTINUATIONS_STATE = 'continuations';
 const RESUME_SHADOW_COLLISION = 'the replacement chat already belongs to another local session';
@@ -295,6 +308,8 @@ interface ContinuationRecord {
   askedAt?: number | null;
   /** Absent in records written before Project affinity was carried; null means the site root. */
   project?: string | null;
+  /** Absent in records written before per-compaction focus existed. */
+  focus?: string | null;
   state: ContinuationState;
   summary: string;
   handoffId: string | null;
@@ -327,6 +342,7 @@ function durableRecord(entry: Continuation): ContinuationRecord {
     automatic: entry.automatic,
     askedAt: entry.askedAt,
     project: entry.project,
+    focus: entry.focus,
     state: entry.state,
     summary: entry.summary.slice(0, 512 * 1024),
     handoffId: entry.handoffId,
@@ -359,11 +375,20 @@ export function snapshotContinuations(): ContinuationSnapshot {
 }
 
 function changed(): void {
-  writeDurableSoon(CONTINUATIONS_STATE, snapshotContinuations());
+  writeDurableSnapshotSoon(CONTINUATIONS_STATE, snapshotContinuations);
+}
+
+// Checkpoint locks serialize each token; the WAL contains every token. Build
+// and persist each whole-file generation only after its predecessor publishes.
+let walTail: Promise<unknown> = Promise.resolve();
+function serializeWal<T>(work: () => Promise<T>): Promise<T> {
+  const next = walTail.then(work, work);
+  walTail = next.catch(() => undefined);
+  return next;
 }
 
 async function changedNow(): Promise<void> {
-  await writeDurableNow(CONTINUATIONS_STATE, snapshotContinuations());
+  await serializeWal(() => writeDurableNow(CONTINUATIONS_STATE, snapshotContinuations()));
 }
 
 function publishRecord(entry: Continuation, record: ContinuationRecord): void {
@@ -373,6 +398,7 @@ function publishRecord(entry: Continuation, record: ContinuationRecord): void {
   if (record.state === 'committed' || record.state === 'aborted') endResumeClaim(entry.token);
   entry.to = record.to;
   entry.project = normalizeProjectId(record.project);
+  entry.focus = normalizeCompactionFocus(record.focus);
   entry.requestedModel = requestedModel(record.requestedModel);
   // Never let a durable read move the deadline backwards: a snapshot written before this field
   // existed reports nothing, and reading that as "last touched when it opened" would expire a
@@ -402,26 +428,30 @@ async function transitionNow(
   entry: Continuation,
   derive: (current: ContinuationRecord) => ContinuationRecord
 ): Promise<ContinuationRecord> {
-  const current = durableRecord(entry);
-  const next = derive(current);
-  // Any semantic transition is forward progress, so it renews the waiting deadline. Without this
-  // the stamp would only ever be set at open and the manual clock would be back to counting from
-  // there — the same bug in a new field.
-  if (JSON.stringify(next) !== JSON.stringify(current)) next.touchedAt = Date.now();
-  try {
-    // Persist the proposed semantic state before publishing it into the live transaction.
-    // If the durable boundary rejects, callers still see the previous state and can retry or
-    // abort safely instead of inheriting a half-published `committing`/handoff transition.
-    await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, next));
-  } catch (err) {
-    // writeDurableNow deliberately preserves a failed generation for retry. This staged
-    // transaction rejected that generation, so supersede it with the still-authoritative
-    // current snapshot before a background retry can publish a transition we never accepted.
-    writeDurableSoon(CONTINUATIONS_STATE, snapshotContinuations());
-    throw err;
-  }
-  publishRecord(entry, next);
-  return next;
+  return serializeWal(async () => {
+    const current = durableRecord(entry);
+    const next = derive(current);
+    // Any semantic transition is forward progress, so it renews the waiting deadline. Without this
+    // the stamp would only ever be set at open and the manual clock would be back to counting from
+    // there — the same bug in a new field.
+    if (JSON.stringify(next) !== JSON.stringify(current)) next.touchedAt = Date.now();
+    try {
+      // Persist the proposed semantic state before publishing it into the live transaction.
+      // If the durable boundary rejects, callers still see the previous state and can retry or
+      // abort safely instead of inheriting a half-published `committing`/handoff transition.
+      await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, next), {
+        onPersisted: () => publishRecord(entry, next)
+      });
+    } catch (err) {
+      // writeDurableNow deliberately preserves a failed generation for retry. This staged
+      // transaction rejected that generation, so supersede it with the still-authoritative
+      // current snapshot before a background retry can publish a transition we never accepted.
+      changed();
+      throw err;
+    }
+    publishRecord(entry, next);
+    return next;
+  });
 }
 
 export type ContinuationCommitResult =
@@ -463,6 +493,8 @@ export interface ContinuationView {
   askedAt: number | null;
   /** The Project the replacement chat belongs in, or null for the site root. */
   project: string | null;
+  /** Optional one-off focus instruction for this compaction, or null. */
+  focus: string | null;
   sourceSend: ContinuationSendCheckpoint;
   destinationSend: ContinuationDestinationCheckpoint;
 }
@@ -481,6 +513,7 @@ const view = (entry: Continuation): ContinuationView => ({
   automatic: entry.automatic,
   askedAt: entry.askedAt,
   project: entry.project,
+  focus: entry.focus,
   sourceSend: { ...entry.sourceSend },
   destinationSend: { ...entry.destinationSend }
 });
@@ -639,7 +672,8 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   // A resume shadow is prime/solo history. Even otherwise convincing old provenance must never
   // move Goal/workspace into a conversation the broker knows belongs to a worker.
   const targetOwner = agentForOwnedConversation(conversationId);
-  if (targetOwner && targetOwner !== PRIME_ID) return false;
+  const targetFence = primeOwnershipFence(conversationId);
+  if (targetFence === null || (targetOwner && targetOwner !== PRIME_ID)) return false;
   let target;
   try {
     target = await findSessionByConversation(conversationId, { requireUnique: true });
@@ -656,7 +690,12 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   if (!source?.conversationId) return false;
   const fromConversationId = source.conversationId;
   const sourceOwner = agentForOwnedConversation(fromConversationId);
-  if (sourceOwner && sourceOwner !== PRIME_ID) return false;
+  const sourceFence = primeOwnershipFence(fromConversationId);
+  if (sourceFence === null || (sourceOwner && sourceOwner !== PRIME_ID)) return false;
+  const stillOwned = () => agentForOwnedConversation(conversationId) === targetOwner &&
+    agentForOwnedConversation(fromConversationId) === sourceOwner &&
+    primeOwnershipFence(conversationId) === targetFence &&
+    primeOwnershipFence(fromConversationId) === sourceFence;
   // PRIME on both sides proves two separately retained/active owner records. In particular,
   // an old A run may have parked before the exact shadow/descendant C later started a fresh run
   // of its own. Do not merge A's history/projections into that independent C. When a prior
@@ -703,6 +742,7 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   // the same repair while this one is reading it, so ownership captured before those awaits is
   // no longer authoritative. Re-read both sides immediately before the synchronous projection
   // mutations; no await follows until the decision has been made.
+  if (!stillOwned()) return false;
   const currentTargetOwner = agentForOwnedConversation(conversationId);
   const currentSourceOwner = agentForOwnedConversation(fromConversationId);
   if (currentTargetOwner && currentTargetOwner !== PRIME_ID) return false;
@@ -715,6 +755,22 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   ) {
     return false;
   }
+
+  // An interrupted objective may travel only behind a durably accepted target Off fence.
+  // Unlike ordinary projections this crosses a write boundary; recheck ownership on both sides.
+  const interrupted = goalObjectiveSavePending(fromConversationId);
+  let goalChanged = false;
+  if (interrupted) {
+    try {
+      goalChanged = await moveInterruptedGoalForResumeNow(fromConversationId, conversationId, stillOwned);
+    } catch (err) {
+      // The proven shadow remains independent until the Goal ledger accepts its repair.
+      // Status/activity callers can still inspect their own chat and a later call can retry.
+      logWarn(`resume-shadow repair (${proof}) remains pending — ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
+  if (!stillOwned()) return goalChanged;
 
   // The durable session rebind never landed in this legacy race, so normal
   // publishCommittedProjection() never ran either. Once the exact app-created resume shadow +
@@ -729,23 +785,22 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   } else {
     workspaceChanged = moveChatWorkspace(fromConversationId, conversationId);
   }
-  let goalChanged = false;
-  if (goalObjectiveFor(conversationId)) {
+  if (!interrupted && goalObjectiveFor(conversationId)) {
     if (goalObjectiveFor(fromConversationId)) {
       clearGoalObjective(fromConversationId);
       goalChanged = true;
     }
-  } else {
+  } else if (!interrupted) {
     goalChanged = moveGoalObjective(fromConversationId, conversationId);
   }
   // The chat's own Goal/Loop switch travels with its objective. A loop that was running in A
   // is still running in B — the whole point of Compact & Resume is that the work continues —
   // and leaving the override behind would silently hand B back to the app-wide setting.
-  if (goalSwitchFor(conversationId).own) {
+  if (!interrupted && goalSwitchFor(conversationId).own) {
     const kept = goalSwitchFor(conversationId), dropped = goalSwitchFor(fromConversationId);
     if (dropped.own) logInfo(`goal: ${conversationId} already had its own ${kept.enabled ? kept.mode : 'Normal'} switch, so ${fromConversationId}'s ${dropped.enabled ? dropped.mode : 'Normal'} was dropped (Compact & Resume)`);
     clearGoalSwitch(fromConversationId);
-  } else if (moveGoalSwitch(fromConversationId, conversationId)) goalChanged = true;
+  } else if (!interrupted && moveGoalSwitch(fromConversationId, conversationId)) goalChanged = true;
   // The recovery hook uses success semantics: replaying an already-repaired target returns true
   // by design. Here this boolean means "changed on this call" and drives a user-visible warning,
   // so an already-owned target must not be counted as a fresh broker mutation. Missing Goal or
@@ -769,7 +824,13 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
  * one already running. That is deliberate — the previous design let each press become its
  * own handoff and its own fresh tab.
  */
-function makeContinuation(sessionId: string, fromConversationId: string, automatic: boolean, project: string | null): Continuation {
+function makeContinuation(
+  sessionId: string,
+  fromConversationId: string,
+  automatic: boolean,
+  project: string | null,
+  focus: string | null = null
+): Continuation {
   return {
     requestedModel: null,
     sourceTurnId: null,
@@ -777,6 +838,7 @@ function makeContinuation(sessionId: string, fromConversationId: string, automat
     sessionId,
     from: fromConversationId,
     project,
+    focus,
     openedAt: Date.now(),
     touchedAt: Date.now(),
     sourceProgress: 0,
@@ -800,7 +862,8 @@ export async function openContinuationNow(
   sessionId: string,
   fromConversationId: string,
   automatic = false,
-  project: string | null = null
+  project: string | null = null,
+  focus: string | null = null
 ): Promise<ContinuationView> {
   sweep();
   const existing = [...byToken.values()].find((entry) => entry.sessionId === sessionId && isOpen(entry));
@@ -811,21 +874,25 @@ export async function openContinuationNow(
   const work = (async (): Promise<ContinuationView> => {
     const again = [...byToken.values()].find((entry) => entry.sessionId === sessionId && isOpen(entry));
     if (again) return view(again);
-    const entry = makeContinuation(sessionId, fromConversationId, automatic, normalizeProjectId(project));
+    const entry = makeContinuation(sessionId, fromConversationId, automatic, normalizeProjectId(project), normalizeCompactionFocus(focus));
     const source = await getSession(sessionId);
     entry.sourceTurnId = source?.activeTurnId ?? null;
     if (source?.conversationId === fromConversationId && source.selectedModel?.conversationId === fromConversationId) {
       entry.requestedModel = requestedModel(source.selectedModel);
     }
     try {
-      await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, durableRecord(entry)));
+      await serializeWal(async () => {
+        await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, durableRecord(entry)), {
+          onPersisted: () => byToken.set(entry.token, entry)
+        });
+        byToken.set(entry.token, entry);
+      });
     } catch (err) {
       // Rejecting the staged open must supersede durable.ts's retained failed generation,
       // otherwise its retry could resurrect a token the bridge never returned to the page.
-      writeDurableSoon(CONTINUATIONS_STATE, snapshotContinuations());
+      changed();
       throw err;
     }
-    byToken.set(entry.token, entry);
     beginPrimeTransfer(fromConversationId);
     logInfo(`continuation ${entry.token.slice(0, 8)} durably opened for session ${sessionId} in chat ${fromConversationId}`);
     return view(entry);
@@ -895,12 +962,14 @@ export async function dispatchContinuationSourceSendNow(token: string, before?: 
     const entry = byToken.get(token);
     if (!entry || !isOpen(entry) || entry.state !== 'awaiting-summary') return false;
     if (entry.sourceSend.state !== 'attempted-unresolved') return false;
+    const dispatchedAt = Date.now();
     await transitionNow(entry, (current) => ({
       ...current,
+      askedAt: current.askedAt ?? dispatchedAt,
       sourceSend: {
         state: 'dispatched-unresolved', messageId: null,
         before: typeof before === 'string' && before ? before.slice(0, 200) : null,
-        dispatchedAt: Date.now()
+        dispatchedAt
       }
     }));
     return true;
@@ -1355,15 +1424,28 @@ export async function claimContinuationNow(token: string, claimant: string): Pro
   });
 }
 
-function publishCommittedProjection(
+async function publishCommittedProjection(
   entry: Continuation,
   toConversationId: string,
   swarm: 'absent' | 'frozen' | 'recovery'
-): void {
+): Promise<boolean> {
+  const interrupted = goalObjectiveSavePending(entry.from);
+  let goalReady = true;
+  let movedInterrupted = false;
+  if (interrupted && (entry.state !== 'committed' || goalObjectiveFor(entry.from))) {
+    try {
+      movedInterrupted = await moveInterruptedGoalForResumeNow(entry.from, toConversationId);
+    } catch {
+      logWarn(`continuation ${entry.token.slice(0, 8)} could not safely move an interrupted Goal; retaining its source state for retry`);
+      goalReady = false;
+    }
+  }
   rebindConversation(entry.sessionId, entry.from, toConversationId);
   moveChatWorkspace(entry.from, toConversationId);
-  moveGoalObjective(entry.from, toConversationId);
-  moveGoalSwitch(entry.from, toConversationId);
+  if (!interrupted) {
+    moveGoalObjective(entry.from, toConversationId);
+    moveGoalSwitch(entry.from, toConversationId);
+  } else if (movedInterrupted) retireMovedGoalFence(entry.from);
   // A's final is superseded, never a completed turn in B. B earns its own debt.
   retireGoalDraftsFor(entry.from);
   if (swarm === 'frozen' || swarm === 'absent') {
@@ -1387,6 +1469,7 @@ function publishCommittedProjection(
       }
     }
   }
+  return goalReady;
 }
 
 async function rollbackCommitting(
@@ -1409,7 +1492,9 @@ async function rollbackCommitting(
   }
 }
 
-async function finishCommittedRecord(entry: Continuation, toConversationId: string): Promise<void> {
+async function finishCommittedRecord(entry: Continuation, toConversationId: string): Promise<ContinuationCommitResult> {
+  const status = acceptedProjections.has(entry) ? 'already-committed' : 'committed';
+  acceptedProjections.add(entry);
   try {
     await transitionNow(entry, (current) => ({
       ...current,
@@ -1425,6 +1510,7 @@ async function finishCommittedRecord(entry: Continuation, toConversationId: stri
       `continuation ${entry.token.slice(0, 8)} moved its session but could not persist the completion record — ${err instanceof Error ? err.message : String(err)}`
     );
   }
+  return { status, conversationId: toConversationId };
 }
 
 async function reconcileCommitting(entry: Continuation, toConversationId: string): Promise<ContinuationCommitResult> {
@@ -1449,9 +1535,8 @@ async function reconcileCommitting(entry: Continuation, toConversationId: string
         };
       }
     }
-    publishCommittedProjection(entry, toConversationId, 'recovery');
-    await finishCommittedRecord(entry, toConversationId);
-    return { status: 'already-committed', conversationId: toConversationId };
+    if (!await publishCommittedProjection(entry, toConversationId, 'recovery')) return { status: 'retryable', reason: 'the interrupted Goal could not be safely moved' };
+    return finishCommittedRecord(entry, toConversationId);
   }
   if (session.conversationId !== entry.from) {
     const reason = 'the local session is attached to an unexpected chat, so recovery refused to guess';
@@ -1515,9 +1600,8 @@ async function reconcileCommitting(entry: Continuation, toConversationId: string
           };
         }
       }
-      publishCommittedProjection(entry, toConversationId, swarm === 'frozen' ? 'frozen' : 'absent');
-      await finishCommittedRecord(entry, toConversationId);
-      return { status: 'committed', conversationId: toConversationId };
+      if (!await publishCommittedProjection(entry, toConversationId, swarm === 'frozen' ? 'frozen' : 'absent')) return { status: 'retryable', reason: 'the interrupted Goal could not be safely moved' };
+      return finishCommittedRecord(entry, toConversationId);
     }
     if (swarm === 'frozen') thawPrimeTransfer(entry.from);
     if (after && after.conversationId !== entry.from) {
@@ -1536,13 +1620,14 @@ async function reconcileCommitting(entry: Continuation, toConversationId: string
     return { status: 'retryable', reason };
   }
 
-  // --- publish. Total map work only, after the authoritative durable attachment says B.
-  publishCommittedProjection(entry, toConversationId, swarm === 'frozen' ? 'frozen' : 'absent');
-  await finishCommittedRecord(entry, toConversationId);
+  // --- publish after the authoritative durable attachment says B. Interrupted Goal text
+  // additionally needs a durable target Off fence; a failed write leaves the WAL retryable.
+  if (!await publishCommittedProjection(entry, toConversationId, swarm === 'frozen' ? 'frozen' : 'absent')) return { status: 'retryable', reason: 'the interrupted Goal could not be safely moved' };
+  const result = await finishCommittedRecord(entry, toConversationId);
   logInfo(
     `continuation ${entry.token.slice(0, 8)} committed: session ${entry.sessionId} is now chat ${toConversationId}`
   );
-  return { status: 'committed', conversationId: toConversationId };
+  return result;
 }
 
 /**
@@ -1795,7 +1880,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       !validStates.has(raw.state) ||
       !Number.isFinite(raw.openedAt) ||
       ((raw.state === 'committed' || raw.state === 'aborted') && now - lastTouchedAt >= retentionMs) ||
-      (raw.automatic !== true && now - lastTouchedAt >= retentionMs)
+      (raw.state !== 'committing' && raw.automatic !== true && now - lastTouchedAt >= retentionMs)
     ) {
       continue;
     }
@@ -1808,6 +1893,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       to: typeof raw.to === 'string' && raw.to ? raw.to : null,
       openedAt: raw.openedAt,
       project: normalizeProjectId(raw.project),
+      focus: normalizeCompactionFocus(raw.focus),
       // Older snapshots have no touch stamp; the open time is the honest floor for them.
       sourceProgress: Number.isSafeInteger(raw.sourceProgress) && raw.sourceProgress! >= 0 && raw.sourceProgress! <= 4_000_000 ? raw.sourceProgress! : 0,
       touchedAt: Number.isFinite(raw.touchedAt) && raw.touchedAt! >= raw.openedAt && raw.touchedAt! <= now ? Number(raw.touchedAt) : raw.openedAt,
@@ -1899,6 +1985,11 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       } catch (err) {
         logWarn(`continuation ${entry.token.slice(0, 8)} session recovery failed: ${err instanceof Error ? err.message : String(err)}`);
       }
+      // An expired manual wait can be forgotten only after checking the durable
+      // attachment. A committing row already attached to B still owes projection
+      // repair, regardless of how long the disk was unavailable.
+      if (entry.state === 'committing' && !entry.automatic && now - lastTouchedAt >= retentionMs &&
+          session && (!entry.to || session.conversationId !== entry.to)) continue;
       if (session && entry.to && session.conversationId === entry.to) {
         if (entry.handoffId && !handoffProvenanceConflict) {
           try {
@@ -1911,10 +2002,17 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
             );
           }
         }
-        publishCommittedProjection(entry, entry.to, 'recovery');
-        entry.state = 'committed';
-        entry.error = null;
-        logInfo(`continuation ${entry.token.slice(0, 8)} recovered after durable commit`);
+        if (await publishCommittedProjection(entry, entry.to, 'recovery')) {
+          // A newly repaired commit has just completed. Its duplicate-ACK
+          // retention starts now, not at the stale pre-repair WAL timestamp.
+          if (entry.state === 'committing') entry.touchedAt = now;
+          entry.state = 'committed';
+          entry.error = null;
+          logInfo(`continuation ${entry.token.slice(0, 8)} recovered after durable commit`);
+        } else {
+          entry.state = 'committing';
+          entry.error = 'The interrupted Goal could not be safely moved; retry the continuation.';
+        }
       } else if (entry.state === 'committing' && session && session.conversationId === entry.from) {
         if (!entry.handoff) {
           entry.state = 'aborted';
